@@ -14,7 +14,7 @@
 (defconst gpui--root (expand-file-name "../" (file-name-directory
                                             (or load-file-name buffer-file-name))))
 (defcustom gpui-program nil
-  "Renderer executable.  Nil uses the most recently built executable."
+  "Renderer executable.  Nil checks ~/.local/bin before local builds and PATH."
   :type '(choice (const nil) file))
 (defcustom gpui-update-delay 0.1 "Delay in seconds after the last edit." :type 'number)
 (defcustom gpui-remote-images nil
@@ -36,13 +36,18 @@
 (defvar-local gpui--active-mode nil)
 
 (defun gpui--executable ()
-  (or (cl-find-if #'file-executable-p
-                  (if gpui-program (list (expand-file-name gpui-program))
-                    (sort (mapcar (lambda (build)
-                              (expand-file-name (concat "target/" build "/emacs-gpui")
-                                                gpui--root))
-                            '("release" "debug")) #'file-newer-than-file-p)))
-      (user-error "Build emacs-gpui with cargo build or set gpui-program")))
+  (or (cl-find-if
+       (lambda (file) (and (file-regular-p file) (file-executable-p file)))
+       (if gpui-program
+           (list (expand-file-name gpui-program))
+         (cons (expand-file-name "~/.local/bin/emacs-gpui")
+               (sort (mapcar (lambda (build)
+                               (expand-file-name (concat "target/" build "/emacs-gpui")
+                                                 gpui--root))
+                             '("release" "debug"))
+                     #'file-newer-than-file-p))))
+      (unless gpui-program (executable-find "emacs-gpui"))
+      (user-error "Install emacs-gpui in ~/.local/bin, run cargo build or set gpui-program")))
 
 (defun gpui--send (&rest message)
   (when (process-live-p gpui--process)

@@ -23,19 +23,33 @@ HTML 使用 WebKitGTK 4.1 WebView（src/web.rs），需要 GTK3、WebKitGTK 4.1 
 
 ## 載入自己的 Emacs
 
-執行 `cargo build --locked`，再把以下程式碼放進 init.el 或透過 `M-x eval-region` 執行。依實際位置調整路徑。
+從 [GitHub Releases](https://github.com/lyanchih/emacs-gpui/releases) 下載 Linux x86-64 執行檔 `emacs-gpui`、`emacs-gpui.el` 和 `SHA256SUMS`。在下載目錄執行下列指令。使用預編譯版本仍需要 X11、GTK3 和 WebKitGTK 4.1 執行環境。
 
-```elisp
-(add-to-list 'load-path (expand-file-name "~/repos/emacs-gpui/lisp"))
-(require 'emacs-gpui)
+```sh
+sha256sum -c SHA256SUMS &&
+  install -Dm755 emacs-gpui "$HOME/.local/bin/emacs-gpui" &&
+  install -Dm644 emacs-gpui.el "$HOME/repos/emacs-gpui/lisp/emacs-gpui.el"
 ```
 
-在本機 Markdown 檔執行 `M-x gpui-markdown-preview-mode` 開關預覽。若要自行綁定快捷鍵，可以加上以下設定。
+若已 clone 專案，保留原有的 Lisp 檔即可。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
 
 ```elisp
-(with-eval-after-load 'markdown-mode
-  (keymap-set markdown-mode-map "C-c g" #'gpui-markdown-preview-mode))
+(use-package emacs-gpui
+  :ensure nil
+  :load-path "~/repos/emacs-gpui/lisp"
+  :commands (gpui-preview
+             gpui-markdown-preview-mode
+             gpui-html-preview-mode
+             gpui-preview-close)
+  :bind (("C-c g p" . gpui-preview)
+         ("C-c g q" . gpui-preview-close))
+  :custom
+  (gpui-update-delay 0.1)
+  (gpui-follow-scroll t)
+  (gpui-remote-images nil))
 ```
+
+按 `C-c g p` 開關預覽，按 `C-c g q` 關閉。
 
 - 鍵盤留給 Emacs。滑鼠在預覽區內直接交給 GPUI，可選取文字、滾動及點擊 HTTP(S) 連結。
 - 選取後用 `M-x gpui-preview-copy` 複製到系統剪貼簿，或用 `C-x o` 選中預覽 pane 再按 `M-w`。
@@ -44,7 +58,7 @@ HTML 使用 WebKitGTK 4.1 WebView（src/web.rs），需要 GTK3、WebKitGTK 4.1 
 - 圖片相對路徑以啟動時來源 buffer 的 `default-directory` 為準，支援本機檔案和 `file://`。文件可引用本機圖片，請留意文件來源。Markdown 遠端圖片預設關閉，信任文件時可先設定 `(setq-local gpui-remote-images t)` 再啟動預覽。
 - `gpui-update-delay` 預設為 0.1 秒。停止輸入後將 UTF-8 全文經 stdin 傳到常駐程序，不需存檔。超大文件仍有序列化與傳輸成本。
 - `gpui-follow-scroll` 預設開啟。來源捲動依可見文字位置比例單向同步，圖片和表格高度會影響準確度。設為 nil 可獨立閱讀。
-- `gpui-program` 可指定執行檔。預設使用 release 或 debug 中較新的版本。如要最佳化建置可用 `cargo build --release --locked`。
+- `gpui-program` 可指定執行檔。未指定時依序尋找 `~/.local/bin/emacs-gpui`、專案內較新的 release 或 debug 版本、Emacs 的 `exec-path`。如要最佳化建置可用 `cargo build --release --locked`。
 
 ## 實作與測試
 
