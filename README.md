@@ -23,15 +23,14 @@ HTML 使用 WebKitGTK 4.1 WebView（src/web.rs），需要 GTK3、WebKitGTK 4.1 
 
 ## 載入自己的 Emacs
 
-從 [GitHub Releases](https://github.com/lyanchih/emacs-gpui/releases) 下載 Linux x86-64 執行檔 `emacs-gpui`、`emacs-gpui.el` 和 `SHA256SUMS`。在下載目錄執行下列指令。使用預編譯版本仍需要 X11、GTK3 和 WebKitGTK 4.1 執行環境。
+從 [GitHub Releases](https://github.com/lyanchih/emacs-gpui/releases) 下載 Linux x86-64 執行檔 `emacs-gpui` 和 `SHA256SUMS`。在下載目錄執行下列指令。使用預編譯版本仍需要 X11、GTK3 和 WebKitGTK 4.1 執行環境。
 
 ```sh
 sha256sum -c SHA256SUMS &&
-  install -Dm755 emacs-gpui "$HOME/.local/bin/emacs-gpui" &&
-  install -Dm644 emacs-gpui.el "$HOME/repos/emacs-gpui/lisp/emacs-gpui.el"
+  install -Dm755 emacs-gpui "$HOME/.local/bin/emacs-gpui"
 ```
 
-若已 clone 專案，保留原有的 Lisp 檔即可。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
+若已 clone 專案，保留原有的 Lisp 檔即可。否則請從[對應版本的原始碼](https://github.com/lyanchih/emacs-gpui/blob/v0.1.0/lisp/emacs-gpui.el) 下載 `emacs-gpui.el`，放到 `~/repos/emacs-gpui/lisp/`。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
 
 ```elisp
 (use-package emacs-gpui
