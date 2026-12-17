@@ -36,6 +36,12 @@ pub struct Preview {
 }
 
 fn image_source(base: &Url, uri: &gpui::SharedUri) -> ImageSource {
+    if base.scheme() == "gpui-cache" && !uri.starts_with("https://") && !uri.starts_with("http://")
+    {
+        return crate::cached_path(std::path::Path::new("."), uri.as_str())
+            .unwrap_or_else(|| std::path::PathBuf::from(".missing"))
+            .into();
+    }
     if let Ok(url) = base.join(uri.as_str())
         && let Ok(path) = url.to_file_path()
         && path.is_file()

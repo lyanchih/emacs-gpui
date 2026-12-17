@@ -172,15 +172,19 @@ async fn serve(cx: &mut gpui::AsyncApp, base: Url) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let base = Url::from_directory_path(std::env::current_dir()?)
+    let root = std::env::current_dir()?;
+    let mut base = Url::from_directory_path(&root)
         .map_err(|_| anyhow::anyhow!("invalid working directory"))?;
-    let format = Format::parse(
-        &std::env::args()
-            .find_map(|arg| arg.strip_prefix("--format=").map(str::to_owned))
-            .unwrap_or_else(|| "markdown".into()),
-    )?;
+    let name = std::env::args()
+        .find_map(|arg| arg.strip_prefix("--format=").map(str::to_owned))
+        .unwrap_or_else(|| "markdown".into());
+    let isolated = name.starts_with("tramp-");
+    if isolated {
+        base = Url::parse("gpui-cache://document/")?;
+    }
+    let format = Format::parse(name.strip_prefix("tramp-").unwrap_or(&name))?;
     if matches!(format, Format::Html) {
-        return web::run(base);
+        return web::run(base, isolated.then_some(root));
     }
     let remote = std::env::args().any(|a| a == "--remote-images");
     gpui::application()
@@ -200,4 +204,21 @@ fn main() -> Result<()> {
             .detach();
         });
     Ok(())
+}
+
+// Remote documents only resolve files inside their private session cache.
+fn cached_path(root: &std::path::Path, uri: &str) -> Option<std::path::PathBuf> {
+    let url = Url::parse("gpui-cache://document/").ok()?.join(uri).ok()?;
+    if url.scheme() != "gpui-cache" || url.host_str() != Some("document") {
+        return None;
+    }
+    let mut local = Url::parse("file:///").ok()?;
+    local.set_path(url.path());
+    let path = local.to_file_path().ok()?;
+    let root = root.canonicalize().ok()?;
+    let path = root
+        .join(path.strip_prefix("/").ok()?)
+        .canonicalize()
+        .ok()?;
+    (path.starts_with(root) && path.is_file()).then_some(path)
 }

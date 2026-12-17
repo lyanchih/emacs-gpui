@@ -14,11 +14,31 @@ fn scroll(view: &WebView, ratio: f32) {
     view.evaluate_javascript(&script, None, None, None::<&gtk::gio::Cancellable>, |_| {});
 }
 
-pub fn run(base: Url) -> Result<()> {
+pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
     gtk::init()?;
     let host = gtk::Window::new(gtk::WindowType::Popup);
     host.set_accept_focus(false);
-    let web = WebView::with_context(&WebContext::new_ephemeral());
+    let context = WebContext::new_ephemeral();
+    if let Some(root) = cache {
+        use webkit2gtk::{URISchemeRequestExt, WebContextExt};
+        context.register_uri_scheme("gpui-cache", move |req| {
+            let path = req.uri().and_then(|uri| crate::cached_path(&root, &uri));
+            if let Some(path) = path
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let len = bytes.len() as i64;
+                let stream =
+                    gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+                req.finish(&stream, len, mime_guess::from_path(path).first_raw());
+            } else {
+                req.finish_error(&mut glib::Error::new(
+                    gtk::gio::IOErrorEnum::NotFound,
+                    "Uncached asset",
+                ));
+            }
+        });
+    }
+    let web = WebView::with_context(&context);
     web.connect_web_process_terminated(|_, reason| eprintln!("terminated {reason:?}"));
     host.add(&web);
     host.realize();

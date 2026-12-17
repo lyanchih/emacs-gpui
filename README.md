@@ -30,7 +30,7 @@ sha256sum -c SHA256SUMS &&
   install -Dm755 emacs-gpui "$HOME/.local/bin/emacs-gpui"
 ```
 
-若已 clone 專案，保留原有的 Lisp 檔即可。否則請從[對應版本的原始碼](https://github.com/lyanchih/emacs-gpui/blob/v0.1.0/lisp/emacs-gpui.el) 下載 `emacs-gpui.el`，放到 `~/repos/emacs-gpui/lisp/`。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
+若已 clone 專案，請更新 main 分支的 Lisp 檔。否則請從[對應版本的原始碼](https://github.com/lyanchih/emacs-gpui/blob/main/lisp/emacs-gpui.el) 下載 `emacs-gpui.el`，放到 `~/repos/emacs-gpui/lisp/`。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
 
 ```elisp
 (use-package emacs-gpui
@@ -59,8 +59,17 @@ sha256sum -c SHA256SUMS &&
 - `gpui-follow-scroll` 預設開啟。來源捲動依可見文字位置比例單向同步，圖片和表格高度會影響準確度。設為 nil 可獨立閱讀。
 - `gpui-program` 可指定執行檔。未指定時依序尋找 `~/.local/bin/emacs-gpui`、專案內較新的 release 或 debug 版本、Emacs 的 `exec-path`。如要最佳化建置可用 `cargo build --release --locked`。
 
+## TRAMP 遠端文件
+
+請搭配更新後的執行檔與 Lisp 檔。以 `C-x C-f /ssh:user@host:/project/README.md` 或 `index.html` 開啟文件，再用 `M-x gpui-preview`。Emacs 透過 TRAMP 讀取資源，預覽程序只在本機執行。若曾安裝舊版，請重新下載 Release 附件，或執行 `cargo build --locked` 並將 `gpui-program` 指向更新後的執行檔。
+
+- 每個預覽使用獨立的本機暫存目錄。支援文件所在目錄及子目錄內的相對路徑圖片、外部 CSS、JS 和 CSS 引用的字型、圖片。每次掃描最多處理 128 個路徑，每檔上限 16 MiB。首次同步讀取可能需要等待網路。
+- 只掃描靜態引用，動態生成的 URL、絕對檔案路徑、目錄外的檔案不會自動下載。若外部資源本身有修改，關閉再開啟預覽即可清除快取並重新抓取。
+- WebKit 使用專用的 `gpui-cache://document/` 來源。遠端 HTML 仍可執行腳本並存取網路，只預覽可信文件。
+- `make test-tramp` 使用本機 shell 作為 TRAMP 測試傳輸，不需 SSH 帳密。
+
 ## 實作與測試
 
 Elisp 透過換行分隔的 JSON 傳送文件、預覽區幾何、捲動和控制命令。Rust 取得 GPUI 的原生 XID，以 `ReparentWindow` 掛至 Emacs frame 的 `window-id`，依 `window-inside-pixel-edges` 調整範圍，保留 mode line。每 100 ms 檢查版面，僅在變動時傳送幾何。GPUI 直接繪製並處理滑鼠事件，正式路徑沒有截圖或 PNG 傳輸。
 
-`make check` 執行格式、Clippy 和 Elisp 位元組編譯檢查。`make test` 另開暫時的圖形 Emacs，用 `xwininfo` 檢查父子關係與幾何，並透過 `xwd` 比較測試視窗像素。測試時保持視窗可見。失敗時查看 `*GPUI log*`，確認 `M-: window-system` 為 `x`。純終端、PGTK 原生 Wayland 和 TRAMP 不支援此嵌入方式。
+`make check` 執行格式、Clippy 和 Elisp 位元組編譯檢查。`make test` 另開暫時的圖形 Emacs，用 `xwininfo` 檢查父子關係與幾何，並透過 `xwd` 比較測試視窗像素。測試時保持視窗可見。失敗時查看 `*GPUI log*`，確認 `M-: window-system` 為 `x`。純終端和 PGTK 原生 Wayland 不支援此嵌入方式。

@@ -8,6 +8,7 @@
 ;;; Code:
 (require 'cl-lib)
 (require 'json)
+(require 'url-util)
 (require 'subr-x)
 
 (defgroup emacs-gpui nil "Native GPUI document preview." :group 'applications)
@@ -53,14 +54,71 @@
   (when (process-live-p gpui--process)
     (process-send-string gpui--process (concat (json-serialize message) "\n"))))
 
+(defvar-local gpui--cache nil)
+(defvar-local gpui--remote-root nil)
+
+(defun gpui--references (text)
+  "Collect static Markdown, HTML and CSS asset references in TEXT."
+  (let ((case-fold-search t) refs)
+    (dolist (regexp '("!\\[[^]\n]*\\]([ \t]*<?\\([^ \t\n)>]+\\)"
+                      "^\\s-*\\[[^]\n]+\\]:[ \t]*<?\\([^ \t\n>]+\\)"
+                      "\\_<\\(?:src\\|href\\|poster\\)\\s-*=\\s-*[\"']\\([^\"']+\\)"
+                      "\\(?:url(\\|@import[ \t]+\\)[ \t]*[\"']?\\([^\"')\n]+\\)"))
+      (let ((start 0))
+        (while (string-match regexp text start)
+          (push (match-string 1 text) refs)
+          (setq start (match-end 0)))))
+    (delete-dups refs)))
+
+(defun gpui--asset-name (ref directory)
+  "Normalize REF below the cache, without invoking TRAMP on document input."
+  (let* ((name (decode-coding-string
+                (url-unhex-string (car (split-string ref "[?#]"))) 'utf-8))
+         (default-directory gpui--cache))
+    (when (and (not (string-match-p "[:\\\\\0\n\r]" name))
+               (not (string-match-p "^[~/]" name))
+               (member (downcase (or (file-name-extension name) ""))
+                       '("png" "jpg" "jpeg" "gif" "svg" "webp" "avif" "ico"
+                         "css" "js" "mjs" "woff" "woff2" "ttf" "otf")))
+      (let ((path (expand-file-name name directory)))
+        (when (string-prefix-p gpui--cache path)
+          (substring path (length gpui--cache)))))))
+
+(defun gpui--cache-assets (text)
+  "Mirror static dependencies once per preview, including nested CSS URLs."
+  (let ((queue (mapcar (lambda (ref) (cons ref gpui--cache))
+                       (gpui--references text)))
+        (seen (make-hash-table :test #'equal)))
+    (while (and queue (< (hash-table-count seen) 128))
+      (pcase-let* ((typed (pop queue))
+                   (name (gpui--asset-name (car typed) (cdr typed))))
+        (when (and name (not (gethash name seen)))
+          (puthash name t seen)
+          (let ((dest (concat gpui--cache name))
+                (src (concat gpui--remote-root name)))
+            (condition-case err
+                (unless (file-exists-p dest)
+                  (when (and (file-regular-p src)
+                             (file-in-directory-p (file-truename src) gpui--remote-root)
+                             (<= (file-attribute-size (file-attributes src)) (* 16 1024 1024)))
+                    (make-directory (file-name-directory dest) t)
+                    (copy-file src dest)
+                    (when (string-suffix-p ".css" name t)
+                      (dolist (ref (with-temp-buffer
+                                     (insert-file-contents dest)
+                                     (gpui--references (buffer-string))))
+                        (push (cons ref (file-name-directory dest)) queue)))))
+              (file-error (message "GPUI asset %s: %s" name (error-message-string err))))))))))
+
 (defun gpui--document (source)
   (when (buffer-live-p source)
     (with-current-buffer source
       (setq gpui--edit-timer nil)
       (save-restriction
         (widen)
-        (gpui--send :op "document" :text
-                    (buffer-substring-no-properties (point-min) (point-max)))))))
+        (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+          (when gpui--cache (save-match-data (gpui--cache-assets text)))
+          (gpui--send :op "document" :text text))))))
 
 (defun gpui--changed (&rest _)
   (when gpui--edit-timer (cancel-timer gpui--edit-timer))
@@ -160,6 +218,9 @@
     (when-let* ((win (get-buffer-window gpui--preview gpui--host)))
       (unless (one-window-p t (window-frame win)) (delete-window win)))
     (kill-buffer gpui--preview))
+  (when gpui--cache
+    (ignore-errors (delete-directory gpui--cache t))
+    (setq gpui--cache nil gpui--remote-root nil))
   (setq gpui--process nil gpui--preview nil gpui--host nil gpui--timer nil gpui--pane nil
         gpui--geometry nil gpui--edit-timer nil gpui--last-start nil gpui--scroll-timer nil))
 
@@ -167,9 +228,11 @@
   (unless (eq window-system 'x)
     (user-error "GPUI preview requires graphical X11 Emacs"))
   (when (file-remote-p default-directory)
-    (user-error "GPUI preview requires a local directory"))
+    (setq gpui--remote-root (file-name-as-directory (file-truename default-directory))
+          gpui--cache (file-name-as-directory (make-temp-file "emacs-gpui-" t))
+          format-name (concat "tramp-" format-name)))
   (let ((source (current-buffer))
-        (program (gpui--executable))
+        (program (let ((default-directory gpui--root)) (gpui--executable)))
         (process-environment (copy-sequence process-environment)))
     (setenv "WAYLAND_DISPLAY" nil)
     (when (getenv "SNAP") (setenv "GIO_MODULE_DIR" nil) (setenv "GIO_EXTRA_MODULES" nil) (setenv "GTK_PATH" nil))
@@ -181,7 +244,8 @@
       (setq gpui--source source))
     (set-window-buffer (split-window-right) gpui--preview)
     (setq gpui--process
-          (make-process
+          (let ((default-directory (or gpui--cache default-directory)))
+            (make-process
            :name "emacs-gpui" :connection-type 'pipe :noquery t :coding 'utf-8-unix
            :command (append (list program (concat "--format=" format-name))
                             (when gpui-remote-images '("--remote-images")))
@@ -196,7 +260,7 @@
                          (with-current-buffer source
                            (when (eq proc gpui--process)
                              (gpui--disable)
-                             (message "GPUI %s. See *GPUI log*" (string-trim event))))))))
+                             (message "GPUI %s. See *GPUI log*" (string-trim event)))))))))
     (add-hook 'kill-buffer-hook #'gpui--stop nil t)
     (add-hook 'change-major-mode-hook #'gpui--stop nil t)
     (add-hook 'after-change-functions #'gpui--changed nil t)

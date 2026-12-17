@@ -1510,6 +1510,7 @@ dependencies = [
  "gdkx11",
  "gpui-kit",
  "gtk",
+ "mime_guess",
  "raw-window-handle",
  "reqwest",
  "serde",

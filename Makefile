@@ -18,3 +18,7 @@ check:
 
 test: build check
 	timeout 60 $(GUI) -geometry 112x34 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/x11.el
+
+.PHONY: test-tramp
+test-tramp: build check
+	timeout 60 $(GUI) -geometry 112x34 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/tramp.el -l tests/x11.el
