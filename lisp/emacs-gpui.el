@@ -213,7 +213,7 @@
     (ignore-errors (gpui--send :op "quit"))
     (run-at-time 1 nil (lambda (p) (when (process-live-p p) (delete-process p)))
                  gpui--process))
-  (when (buffer-live-p gpui--preview)
+  (when (and (buffer-live-p gpui--preview) (not (eq gpui--preview (current-buffer))))
     (with-current-buffer gpui--preview (setq gpui--source nil))
     (when-let* ((win (get-buffer-window gpui--preview gpui--host)))
       (unless (one-window-p t (window-frame win)) (delete-window win)))
@@ -224,10 +224,114 @@
   (setq gpui--process nil gpui--preview nil gpui--host nil gpui--timer nil gpui--pane nil
         gpui--geometry nil gpui--edit-timer nil gpui--last-start nil gpui--scroll-timer nil))
 
-(defun gpui--start (format-name)
+(defvar-local gpui--app-spec nil)
+
+(defun gpui--show-commit (directory revision)
+  "Load the selected REVISION asynchronously in a read-only diff buffer."
+  (let ((buffer (generate-new-buffer (format "*GPUI commit %s*" (substring revision 0 10)))))
+    (with-current-buffer buffer
+      (setq default-directory (file-name-as-directory directory))
+      (diff-mode)
+      (setq buffer-read-only t)
+      (make-process
+       :name "gpui-git-show" :file-handler t :buffer buffer :noquery t :connection-type 'pipe
+       :command (list "git" "--no-pager" "show" "--no-color" "--no-ext-diff"
+                      "--no-textconv" "--stat" "--patch" revision)
+       :sentinel (lambda (proc _event)
+                   (when (and (buffer-live-p buffer) (not (process-live-p proc)))
+                     (with-current-buffer buffer
+                       (goto-char (point-min))
+                       (unless (zerop (process-exit-status proc))
+                         (message "Git show failed, see %s" (buffer-name))))))))
+    (pop-to-buffer buffer)))
+
+(defun gpui--git-visit (root payload)
+  "Visit a Git location relative to ROOT, preserving its TRAMP prefix."
+  (let* ((location (json-parse-string payload :object-type 'plist :false-object nil))
+         (path (plist-get location :path))
+         (line (plist-get location :line))
+         (blob (plist-get location :blob))
+         (expected (plist-get location :expected))
+         (default-directory root))
+    (unless (and (stringp path) (not (string-empty-p path))
+                 (not (string-prefix-p "/" path))
+                 (not (member ".." (split-string path "/")))
+                 (integerp line) (> line 0))
+      (user-error "Invalid Git location"))
+    (let* ((file (concat root path))
+           (snapshot (and (stringp blob) (memq (length blob) '(40 64))
+                          (string-match-p "\\`[a-f0-9]+\\'" blob)
+                          (not (string-match-p "\\`0+\\'" blob))))
+           (live (and (not (plist-get location :old)) (file-regular-p file)
+                      (file-in-directory-p file root)
+                      (find-file-noselect file))))
+      (if (and live
+               (or (not snapshot) (not (stringp expected))
+                   (with-current-buffer live
+                     (save-restriction
+                       (widen)
+                       (save-excursion
+                         (goto-char (point-min))
+                         (and (zerop (forward-line (1- line)))
+                              (equal expected (buffer-substring-no-properties
+                                               (point) (line-end-position)))))))))
+          (pop-to-buffer live)
+        (unless snapshot
+          (user-error "No regular file or Git blob for %s" path))
+        (let ((buffer (generate-new-buffer (format "*Git %s %s*" (substring blob 0 10) path))))
+          (with-current-buffer buffer
+            (setq default-directory root)
+            (unless (zerop (process-file "git" nil t nil "cat-file" "blob" blob))
+              (kill-buffer buffer)
+              (user-error "Cannot read Git blob for %s" path))
+            (setq buffer-read-only t)
+            (set-buffer-modified-p nil)
+            (view-mode 1))
+          (pop-to-buffer buffer)))
+      (widen)
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (recenter))))
+
+(defun gpui--app-event (source proc action value)
+  "Handle a renderer ACTION with VALUE only for the originating PROC and SOURCE."
+  (when (buffer-live-p source)
+    (with-current-buffer source
+      (when (and (eq proc gpui--process) gpui--app-spec (stringp value))
+        (let ((kind (car gpui--app-spec))
+              (opts (cdr gpui--app-spec)))
+          (cond
+           ((equal action "copy")
+            (kill-new value)
+            (message "GPUI copied %d characters" (length value)))
+           ((and (eq kind 'git) (equal action "visit"))
+            (gpui--git-visit (plist-get opts :file) value))
+           ((and (eq kind 'git) (equal action "commit")
+                 (memq (length value) '(40 64))
+                 (string-match-p "\\`[0-9a-f]+\\'" value))
+            (gpui--show-commit (plist-get opts :file) value))))))))
+
+(defun gpui--receive (source proc chunk)
+  "Collect complete protocol lines for SOURCE, including split or batched events."
+  (let ((lines (split-string (concat (process-get proc 'partial) chunk) "\n" nil)))
+    (process-put proc 'partial (car (last lines)))
+    (dolist (line (butlast lines))
+      (cond
+       ((string-match "\\`ready \\([0-9]+\\)\\'" line)
+        (process-put proc 'xid (string-to-number (match-string 1 line))))
+       ((string-prefix-p "event " line)
+        (when-let* ((event (ignore-errors (json-parse-string (substring line 6) :object-type 'plist)))
+                    (action (plist-get event :action))
+                    (value (plist-get event :value)))
+          (pcase action
+            ("loaded" (process-put proc 'loaded t) (process-put proc 'error nil))
+            ("error" (process-put proc 'error value))
+            (_ (run-at-time 0 nil #'gpui--app-event source proc action value)))))))))
+
+(defun gpui--start (format-name &optional standalone args)
   (unless (eq window-system 'x)
     (user-error "GPUI preview requires graphical X11 Emacs"))
-  (when (file-remote-p default-directory)
+  (when (and (not standalone) (file-remote-p default-directory))
     (setq gpui--remote-root (file-name-as-directory (file-truename default-directory))
           gpui--cache (file-name-as-directory (make-temp-file "emacs-gpui-" t))
           format-name (concat "tramp-" format-name)))
@@ -237,24 +341,22 @@
     (setenv "WAYLAND_DISPLAY" nil)
     (when (getenv "SNAP") (setenv "GIO_MODULE_DIR" nil) (setenv "GIO_EXTRA_MODULES" nil) (setenv "GTK_PATH" nil))
     (setenv "DISPLAY" (or (frame-parameter nil 'display) (getenv "DISPLAY")))
-    (setq gpui--host (selected-frame)
-          gpui--preview (generate-new-buffer (format "*GPUI: %s*" (buffer-name))))
-    (with-current-buffer gpui--preview
-      (gpui-preview-mode)
-      (setq gpui--source source))
-    (set-window-buffer (split-window-right) gpui--preview)
+    (setq gpui--host (selected-frame))
+    (if standalone
+        (setq gpui--preview source)
+      (setq gpui--preview (generate-new-buffer (format "*GPUI: %s*" (buffer-name))))
+      (with-current-buffer gpui--preview
+        (gpui-preview-mode)
+        (setq gpui--source source))
+      (set-window-buffer (split-window-right) gpui--preview))
     (setq gpui--process
           (let ((default-directory (or gpui--cache default-directory)))
             (make-process
            :name "emacs-gpui" :connection-type 'pipe :noquery t :coding 'utf-8-unix
            :command (append (list program (concat "--format=" format-name))
-                            (when gpui-remote-images '("--remote-images")))
+                            args (when gpui-remote-images '("--remote-images")))
            :stderr (get-buffer-create "*GPUI log*")
-           :filter (lambda (p chunk)
-                     (let ((s (concat (process-get p 'partial) chunk)))
-                       (if (string-match "ready \\([0-9]+\\)\n" s)
-                           (process-put p 'xid (string-to-number (match-string 1 s)))
-                         (process-put p 'partial s))))
+           :filter (lambda (p chunk) (gpui--receive source p chunk))
            :sentinel (lambda (proc event)
                        (when (and (not (process-live-p proc)) (buffer-live-p source))
                          (with-current-buffer source
@@ -263,14 +365,16 @@
                              (message "GPUI %s. See *GPUI log*" (string-trim event)))))))))
     (add-hook 'kill-buffer-hook #'gpui--stop nil t)
     (add-hook 'change-major-mode-hook #'gpui--stop nil t)
-    (add-hook 'after-change-functions #'gpui--changed nil t)
     (gpui--sync source)
-    (gpui--document source)
+    (unless standalone
+      (add-hook 'after-change-functions #'gpui--changed nil t)
+      (gpui--document source))
     (setq gpui--timer (run-at-time 0.1 0.1 #'gpui--sync source))))
 
 
 (defun gpui--disable ()
-  (when gpui--active-mode (funcall gpui--active-mode -1)))
+  (cond ((eq gpui--active-mode 'gpui-app-mode) (kill-buffer (current-buffer)))
+        (gpui--active-mode (funcall gpui--active-mode -1))))
 
 (defun gpui--toggle (mode format-name)
   "Manage the single preview session belonging to the source buffer."
@@ -308,6 +412,168 @@
                      '("html" "htm" "xhtml")))
          (gpui-html-preview-mode 1))
         (t (gpui-markdown-preview-mode 1))))
+
+
+(define-derived-mode gpui-app-mode special-mode "GPUI App"
+  "Independent GPUI application.  Use g to restart and q to close."
+  (setq-local cursor-type nil
+              gpui-follow-scroll nil))
+
+(defun gpui-app-filter (text)
+  "Filter visible rows by TEXT, ignoring case.  Empty input clears the filter."
+  (interactive "sFilter: ")
+  (gpui--send :op "filter" :text text))
+
+(defun gpui-app-reload ()
+  "Restart this application and refresh remote snapshots."
+  (interactive)
+  (gpui--stop)
+  (condition-case err
+      (apply #'gpui--launch-app gpui--app-spec)
+    (error (gpui--stop) (signal (car err) (cdr err)))))
+
+(keymap-set gpui-app-mode-map "q" #'kill-current-buffer)
+(keymap-set gpui-app-mode-map "g" #'gpui-app-reload)
+(keymap-set gpui-app-mode-map "/" #'gpui-app-filter)
+(dolist (binding '(("<up>" . "up") ("<down>" . "down")
+                   ("<left>" . "left") ("<right>" . "right")
+                   ("<prior>" . "prev") ("<next>" . "next")
+                   ("<home>" . "home") ("<end>" . "end")
+                   ("+" . "in") ("=" . "in") ("-" . "out") ("0" . "reset")
+                   ("RET" . "open") ("TAB" . "tab")
+                   ("d" . "diff") ("D" . "emacs_diff")
+                   ("c" . "copy") ("v" . "value") ("b" . "back")))
+  (let ((action (cdr binding)))
+    (keymap-set gpui-app-mode-map (car binding)
+                (lambda () (interactive) (gpui--send :op "navigate" :key action)))))
+
+(defvar gpui--git-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map gpui-app-mode-map)
+    (dolist (key '("1" "2" "3" "4" "M-1" "M-2" "M-3" "M-4"))
+      (let ((action key))
+        (keymap-set map key
+                    (lambda () (interactive) (gpui--send :op "navigate" :key action)))))
+    map)
+  "Navigation and section levels for Git buffers.")
+
+(dolist (binding '(("n" . "<down>") ("p" . "<up>")
+                   ("b" . "b") ("u" . "b")))
+  (keymap-set gpui--git-map (car binding) (keymap-lookup gpui-app-mode-map (cdr binding))))
+
+(keymap-set gpui--git-map "f"
+            (lambda () (interactive) (gpui--send :op "navigate" :key "forward")))
+
+(defun gpui--ssh-host (path)
+  "Translate a simple SSH TRAMP PATH to an OpenSSH destination."
+  (when (file-remote-p path)
+    (let ((user (file-remote-p path 'user))
+          (host (file-remote-p path 'host)))
+      (unless (and (member (file-remote-p path 'method) '("ssh" "scp" "sshx"))
+                   (not (string-match-p "[|#]" (file-remote-p path))))
+        (user-error "Use a single SSH host alias with Port or ProxyJump in ~/.ssh/config"))
+      (concat (when user (concat user "@")) host))))
+
+(defun gpui--launch-app (kind &rest opts)
+  (let* ((path (plist-get opts :file))
+         (file path)
+         (text (plist-get opts :text))
+         (host (plist-get opts :host)))
+    (when (and path (file-remote-p path))
+      (if (eq kind 'git)
+          (setq file (file-remote-p path 'localname))
+        (setq gpui--cache (file-name-as-directory (make-temp-file "gpui-app-" t))
+              file (expand-file-name (file-name-nondirectory path) gpui--cache))
+        (copy-file path file)))
+    (gpui--start
+     (symbol-name kind) t
+     (append (when file (list (concat "--path=" file)))
+             (when host (list (concat "--host=" host)))
+             (when text '("--input"))))
+    (when text (gpui--send :op "document" :text text))))
+
+(defun gpui-open (kind &rest options)
+  "Open KIND in its own buffer with OPTIONS.
+Supported keywords are :file, :host and :text."
+  (unless (memq kind '(jtop image git json))
+    (user-error "Unknown GPUI app"))
+  (let* ((file (plist-get options :file))
+         (path (and file (expand-file-name file)))
+         (host (pcase kind
+                 ('git (and path (gpui--ssh-host path)))
+                 ('jtop (plist-get options :host))))
+         (text (plist-get options :text)))
+    (unless (or (eq kind 'jtop) path (and (eq kind 'json) text))
+      (user-error "Missing file"))
+    (when (and path
+               (not (if (eq kind 'git) (file-directory-p path) (file-regular-p path))))
+      (user-error "Invalid GPUI path"))
+    (when (eq kind 'git)
+      (setq path (file-name-as-directory
+                  (expand-file-name (or (locate-dominating-file path ".git") path)))))
+    (when path (setq options (plist-put options :file path)))
+    (when host (setq options (plist-put options :host host)))
+    (let ((buffer (generate-new-buffer
+                   (format "*GPUI %s: %s*" kind
+                           (if path (file-name-nondirectory (directory-file-name path))
+                             (or host "local"))))))
+      (switch-to-buffer buffer)
+      (gpui-app-mode)
+      (when (eq kind 'git) (use-local-map gpui--git-map))
+      (setq default-directory gpui--root
+            gpui--active-mode 'gpui-app-mode
+            gpui--app-spec (cons kind options))
+      (condition-case err
+          (gpui-app-reload)
+        (error (kill-buffer buffer) (signal (car err) (cdr err))))
+      buffer)))
+
+;;;###autoload
+(defun gpui-jtop (&optional host)
+  "Monitor local Linux or HOST.  With prefix, prompt for an SSH destination."
+  (interactive (list (if current-prefix-arg
+                         (let ((s (read-string "SSH destination (empty for local): ")))
+                           (unless (string-empty-p s) s))
+                       (gpui--ssh-host default-directory))))
+  (gpui-open 'jtop :host host))
+
+;;;###autoload
+(defun gpui-image (file)
+  "Open a local or TRAMP image FILE."
+  (interactive "fImage: ")
+  (gpui-open 'image :file file))
+
+
+;;;###autoload
+(defun gpui-git (&optional directory)
+  "Browse local or SSH TRAMP Git history and diffs at DIRECTORY.
+With a prefix, choose a directory.  Use d for working tree changes."
+  (interactive)
+  (gpui-open 'git :file (or directory
+                            (and (not current-prefix-arg)
+                                 (locate-dominating-file default-directory ".git"))
+                            (read-directory-name "Git repository: " nil nil t))))
+
+(defun gpui--region-text ()
+  (when (use-region-p)
+    (buffer-substring-no-properties (region-beginning) (region-end))))
+
+;;;###autoload
+(defun gpui-json-buffer ()
+  "Inspect a JSON snapshot of the active region or current buffer."
+  (interactive)
+  (gpui-open 'json :text (or (gpui--region-text)
+                             (buffer-substring-no-properties (point-min) (point-max)))))
+
+;;;###autoload
+(defun gpui-json (&optional file)
+  "Inspect JSON in FILE, or the region or JSON buffer.  Prefix prompts for FILE."
+  (interactive
+   (list (when (or current-prefix-arg
+                   (not (or (use-region-p) (derived-mode-p 'json-mode 'json-ts-mode 'js-json-mode)
+                            (and buffer-file-name (string-suffix-p ".json" buffer-file-name t)))))
+           (read-file-name "JSON file: " nil nil t))))
+  (if file (gpui-open 'json :file file) (gpui-json-buffer)))
 
 (provide 'emacs-gpui)
 ;;; emacs-gpui.el ends here

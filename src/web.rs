@@ -64,6 +64,7 @@ pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
     glib::MainContext::default().block_on(async move {
         while let Ok(cmd) = rx.recv().await {
             match cmd {
+                Command::Tool(_) => (),
                 Command::Host(HostCommand::Quit) => break,
                 Command::Host(HostCommand::Hide) => embed.hide()?,
                 Command::Host(HostCommand::Place {

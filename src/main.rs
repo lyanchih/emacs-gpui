@@ -1,7 +1,9 @@
 extern crate gpui_kit as gpui;
 
 use anyhow::{Result, bail};
+mod apps;
 mod images;
+mod inspect;
 mod preview;
 mod web;
 use gpui::{
@@ -103,6 +105,7 @@ impl Embed {
 enum Command {
     Host(HostCommand),
     Content(preview::Action),
+    Tool(apps::Control),
 }
 
 fn input() -> async_channel::Receiver<Command> {
@@ -125,7 +128,11 @@ fn input() -> async_channel::Receiver<Command> {
     rx
 }
 
-async fn serve(cx: &mut gpui::AsyncApp, base: Url) -> Result<()> {
+async fn serve<V: gpui::Render>(
+    cx: &mut gpui::AsyncApp,
+    build: impl FnOnce(&mut gpui::Context<V>) -> V + 'static,
+    apply: impl Fn(&mut V, Command, &mut gpui::Context<V>),
+) -> Result<()> {
     let rx = input();
     // X11 maps GPUI windows during creation. Create an unmanaged popup
     // offscreen so the WM never decorates it or takes focus from Emacs.
@@ -141,11 +148,7 @@ async fn serve(cx: &mut gpui::AsyncApp, base: Url) -> Result<()> {
         ..Default::default()
     };
     let (handle, view) = cx
-        .update(|app| {
-            gpui::open_window(options, app, move |_, cx| {
-                cx.new(|cx| Preview::new(base, cx))
-            })
-        })
+        .update(|app| gpui::open_window(options, app, move |_, cx| cx.new(build)))
         .await?;
     let mut embed = handle.update(cx, |_, window, _| Embed::new(window))??;
     println!("ready {}", embed.xid);
@@ -163,9 +166,7 @@ async fn serve(cx: &mut gpui::AsyncApp, base: Url) -> Result<()> {
                 embed.place(parent, x, y, width, height)?;
                 handle.update(cx, |_, window, _| window.refresh())?;
             }
-            Command::Content(action) => {
-                cx.update(|cx| view.update(cx, |preview, cx| preview.apply(action, cx)))
-            }
+            other => cx.update(|cx| view.update(cx, |view, cx| apply(view, other, cx))),
         }
     }
     Ok(())
@@ -182,8 +183,15 @@ fn main() -> Result<()> {
     if isolated {
         base = Url::parse("gpui-cache://document/")?;
     }
-    let format = Format::parse(name.strip_prefix("tramp-").unwrap_or(&name))?;
-    if matches!(format, Format::Html) {
+    let tool = apps::Options::parse(&name)?;
+    let inspector = inspect::Options::parse(&name);
+    if inspector.is_none()
+        && tool.is_none()
+        && matches!(
+            Format::parse(name.strip_prefix("tramp-").unwrap_or(&name))?,
+            Format::Html
+        )
+    {
         return web::run(base, isolated.then_some(root));
     }
     let remote = std::env::args().any(|a| a == "--remote-images");
@@ -195,7 +203,37 @@ fn main() -> Result<()> {
                 cx.set_http_client(Arc::new(images::Client::new()));
             }
             cx.spawn(async move |cx| {
-                if let Err(err) = serve(cx, base).await {
+                let result = if let Some(options) = inspector {
+                    serve(
+                        cx,
+                        move |cx| inspect::Inspector::new(options, cx),
+                        inspect::Inspector::command,
+                    )
+                    .await
+                } else if let Some(options) = tool {
+                    serve(
+                        cx,
+                        move |cx| apps::Tool::new(options, cx),
+                        |view, cmd, cx| {
+                            if let Command::Tool(control) = cmd {
+                                view.control(control, cx)
+                            }
+                        },
+                    )
+                    .await
+                } else {
+                    serve(
+                        cx,
+                        move |cx| Preview::new(base, cx),
+                        |view, cmd, cx| {
+                            if let Command::Content(action) = cmd {
+                                view.apply(action, cx)
+                            }
+                        },
+                    )
+                    .await
+                };
+                if let Err(err) = result {
                     eprintln!("Preview failed: {err:#}");
                     std::process::exit(1);
                 }
