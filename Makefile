@@ -22,3 +22,15 @@ test: build check
 .PHONY: test-tramp
 test-tramp: build check
 	timeout 60 $(GUI) -geometry 112x34 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/tramp.el -l tests/x11.el
+
+.PHONY: test-apps
+test-apps: build check
+	timeout 75 $(GUI) -geometry 90x30 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/tramp.el -l tests/apps.el
+
+.PHONY: test-inspect
+test-inspect: build check
+	timeout 100 $(GUI) -geometry 110x36 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/inspect.el
+
+.PHONY: test-git
+test-git: build check
+	timeout 75 $(GUI) -geometry 110x36 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/tramp.el -l tests/git.el

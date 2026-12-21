@@ -30,7 +30,7 @@ sha256sum -c SHA256SUMS &&
   install -Dm755 emacs-gpui "$HOME/.local/bin/emacs-gpui"
 ```
 
-若已 clone 專案，請更新 main 分支的 Lisp 檔。否則請從[對應版本的原始碼](https://github.com/lyanchih/emacs-gpui/blob/main/lisp/emacs-gpui.el) 下載 `emacs-gpui.el`，放到 `~/repos/emacs-gpui/lisp/`。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
+若已 clone 專案，請更新 main 分支的 Lisp 檔。否則請從[對應版本的原始碼](https://github.com/lyanchih/emacs-gpui/blob/v0.2.0/lisp/emacs-gpui.el) 下載 `emacs-gpui.el`，放到 `~/repos/emacs-gpui/lisp/`。也可以用 `cargo build --locked` 自行編譯。將以下設定加入 `init.el`，依實際位置調整 `:load-path`。
 
 ```elisp
 (use-package emacs-gpui
@@ -39,7 +39,8 @@ sha256sum -c SHA256SUMS &&
   :commands (gpui-preview
              gpui-markdown-preview-mode
              gpui-html-preview-mode
-             gpui-preview-close)
+             gpui-preview-close
+             gpui-open gpui-git gpui-image gpui-json gpui-json-buffer gpui-jtop)
   :bind (("C-c g p" . gpui-preview)
          ("C-c g q" . gpui-preview-close))
   :custom
@@ -59,6 +60,55 @@ sha256sum -c SHA256SUMS &&
 - `gpui-follow-scroll` 預設開啟。來源捲動依可見文字位置比例單向同步，圖片和表格高度會影響準確度。設為 nil 可獨立閱讀。
 - `gpui-program` 可指定執行檔。未指定時依序尋找 `~/.local/bin/emacs-gpui`、專案內較新的 release 或 debug 版本、Emacs 的 `exec-path`。如要最佳化建置可用 `cargo build --release --locked`。
 
+## 獨立 GPUI 工具
+
+v0.2.0 新增四個獨立工具。請搭配同版 Lisp 和執行檔。每個工具會在目前視窗開啟自己的 buffer，原本的 buffer 仍會保留。
+
+| 指令 | 用途 | 操作 |
+| --- | --- | --- |
+| `M-x gpui-jtop` | Linux CPU、記憶體、負載、網路、GPU、程序 | 在 SSH TRAMP buffer 中沿用主機，或用 `C-u M-x gpui-jtop` 輸入 SSH 別名。輸入空字串選本機 |
+| `M-x gpui-image` | GPUI 圖片檢視器 | 滾輪或 `+`、`-` 縮放，拖曳或方向鍵平移，`0` 恢復適應視窗 |
+| `M-x gpui-git` | 本機或 SSH TRAMP Git 倉庫，用 C-u 選其他目錄 | RET 查看提交，d 看工作目錄與暫存區，1–4 分層展開，RET 跳至程式碼 |
+| `M-x gpui-json` | 選取區域、目前 JSON buffer 或檔案，`C-u` 強制選檔 | `RET` 或 ← → 收合、展開物件與陣列，搜尋包含收合的節點。`c` 複製 JSON Pointer，`v` 複製純量內容。`gpui-json-buffer` 可在任何 major mode 讀取快照 |
+
+- `q` 關閉並停止程序，`g` 重新讀取或重新連線。切換到其他 buffer 時工具暫時隱藏，監控仍持續。
+- Git 和 JSON 支援方向鍵、Page Up/Down、Home、End 與滾輪。`/` 搜尋已載入的資料，清空輸入可取消篩選。
+- 圖片和 JSON 檔案透過 TRAMP 複製至本機暫存目錄，關閉後清除。從編輯區開啟的 JSON 是當次快照，編輯後重新執行指令取得新版本。樹狀索引最多 500,000 個節點及 64 MiB 的路徑字串。
+- 監控由 Rust 直接啟動本機程序或持續的 OpenSSH 連線。系統監控使用 Linux `/proc`、`awk` 和 `ps`，Jetson 優先讀取 `tegrastats`（搭配 `timeout`），其他 NVIDIA 主機使用 `nvidia-smi`。GPU 資料取決於主機工具與權限。程序 CPU 欄為 `ps` 的生命週期平均用量。
+- 在 SSH TRAMP buffer 執行 `gpui-jtop` 會沿用目前主機。遠端監控及 Git 使用 SSH BatchMode，需事先設定主機金鑰、SSH agent 或金鑰驗證。自訂連接埠與跳板請使用 `~/.ssh/config` 中的別名。
+
+### Git 分層 diff
+
+在倉庫任一子目錄執行 `M-x gpui-git`。預設顯示跨分支最近 10,000 筆提交。從 log 按 `RET` 看提交的 diff，按 `d` 看目前的 Unstaged 和 Staged 變更。要只看某個檔案，先按 `TAB` 切換到狀態清單，再選檔按 `RET`。未追蹤檔案會直接開啟。從 log 按 `D` 仍可用 Emacs 的 `diff-mode` 閱讀提交。
+
+| 按鍵 | GPUI diff |
+| --- | --- |
+| `1`、`2`、`3`、`4` | 只調整目前區塊。依序顯示到變更群組、檔案、差異區塊（hunk）、逐行內容。目標層級較淺時會收合對應的上層，游標回到該標題。 |
+| `M-1`、`M-2`、`M-3`、`M-4` | 對整份 diff 中同階的區塊套用相同層級。程式碼行視為所屬 hunk 的一部分。 |
+| `n` / ↓、`p` / ↑ | 選擇下一列、上一列 |
+| `f` | 從 log 或狀態清單進入選取項目的 diff |
+| `b` 或 `u` | 返回原清單，還原選取位置和篩選條件 |
+| → | 展開目前項目，已展開時進入第一個子項目 |
+| ← | 收合目前項目，已收合或在程式碼行時回到上層 |
+| `TAB` | 切換目前項目的展開狀態 |
+| `RET` | 在其他視窗開啟該行。選檔案或 hunk 時定位第一處變更，替換區塊優先選新行 |
+| `/`、`c` | 搜尋所有層級、複製檔案路徑 |
+
+例如在 hunk 上按 `3` 只收合該 hunk，按 `4` 再展開。按 `M-3` 或 `M-4` 則一起收合或展開所有 hunk，原本收合的檔案保持收合。在變更群組上按 `M-4` 可展開整份 diff。從 log 或狀態清單也可以直接按數字開啟指定層級。
+
+綠色表示新增，紅色表示刪除，Old 和 New 欄分別顯示變更前後的行號。刪除行會開啟唯讀 Git blob。若提交或暫存區的指定行與目前檔案內容不同，也會顯示該版 blob。合併提交與第一個父提交比較。重新命名拆成刪除及新增，子模組不展開，尚未解決的衝突請先跳過並從狀態清單選其他檔案。
+
+SSH TRAMP buffer 可以直接執行 `M-x gpui-git`，也可以呼叫 `(gpui-git "/ssh:dev@server:/srv/project/")`。遠端需要 Git。Rust 透過 OpenSSH BatchMode 在遠端取得 log、狀態和選定的 diff，不複製整個倉庫。按 `RET` 時由 Emacs 透過原本的 TRAMP 路徑讀檔或取回指定 blob。自訂埠或跳板請用 SSH 別名。`make test-git` 用暫存 Git 倉庫、模擬 SSH 和本機 TRAMP 傳輸測試行號及展開操作。
+
+也能直接從 Elisp 呼叫共用入口。
+
+```elisp
+(gpui-open 'jtop :host "gpu-server")
+(gpui-git "/ssh:dev@server:/srv/project/")
+(gpui-open 'image :file "~/pictures/demo.png")
+(gpui-open 'json :text "{\"tokens\":[10,20,30]}")
+```
+
 ## TRAMP 遠端文件
 
 請搭配更新後的執行檔與 Lisp 檔。以 `C-x C-f /ssh:user@host:/project/README.md` 或 `index.html` 開啟文件，再用 `M-x gpui-preview`。Emacs 透過 TRAMP 讀取資源，預覽程序只在本機執行。若曾安裝舊版，請重新下載 Release 附件，或執行 `cargo build --locked` 並將 `gpui-program` 指向更新後的執行檔。
@@ -73,3 +123,5 @@ sha256sum -c SHA256SUMS &&
 Elisp 透過換行分隔的 JSON 傳送文件、預覽區幾何、捲動和控制命令。Rust 取得 GPUI 的原生 XID，以 `ReparentWindow` 掛至 Emacs frame 的 `window-id`，依 `window-inside-pixel-edges` 調整範圍，保留 mode line。每 100 ms 檢查版面，僅在變動時傳送幾何。GPUI 直接繪製並處理滑鼠事件，正式路徑沒有截圖或 PNG 傳輸。
 
 `make check` 執行格式、Clippy 和 Elisp 位元組編譯檢查。`make test` 另開暫時的圖形 Emacs，用 `xwininfo` 檢查父子關係與幾何，並透過 `xwd` 比較測試視窗像素。測試時保持視窗可見。失敗時查看 `*GPUI log*`，確認 `M-: window-system` 為 `x`。純終端和 PGTK 原生 Wayland 不支援此嵌入方式。
+
+執行 `cargo test --locked` 驗證解析及導覽邏輯。`make test-apps` 測試圖片與系統監控，`make test-inspect` 測試 Git 和 JSON 清單，`make test-git` 測試分層 diff 與行號跳轉。測試使用本機模擬 SSH 及 TRAMP 傳輸。
