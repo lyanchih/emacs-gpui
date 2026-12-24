@@ -495,7 +495,7 @@
 (defun gpui-open (kind &rest options)
   "Open KIND in its own buffer with OPTIONS.
 Supported keywords are :file, :host and :text."
-  (unless (memq kind '(jtop image git json))
+  (unless (memq kind '(jtop image git json cbor))
     (user-error "Unknown GPUI app"))
   (let* ((file (plist-get options :file))
          (path (and file (expand-file-name file)))
@@ -565,15 +565,24 @@ With a prefix, choose a directory.  Use d for working tree changes."
   (gpui-open 'json :text (or (gpui--region-text)
                              (buffer-substring-no-properties (point-min) (point-max)))))
 
+(declare-function dired-get-file-for-visit "dired")
+
+(defun gpui--read-data-file (format-name)
+  (if (derived-mode-p 'dired-mode)
+      (dired-get-file-for-visit)
+    (read-file-name (format "%s file: " format-name) default-directory nil t)))
+
 ;;;###autoload
 (defun gpui-json (&optional file)
-  "Inspect JSON in FILE, or the region or JSON buffer.  Prefix prompts for FILE."
-  (interactive
-   (list (when (or current-prefix-arg
-                   (not (or (use-region-p) (derived-mode-p 'json-mode 'json-ts-mode 'js-json-mode)
-                            (and buffer-file-name (string-suffix-p ".json" buffer-file-name t)))))
-           (read-file-name "JSON file: " nil nil t))))
-  (if file (gpui-open 'json :file file) (gpui-json-buffer)))
+  "Inspect JSON in FILE.  Use the file at point in Dired, otherwise prompt."
+  (interactive)
+  (gpui-open 'json :file (or file (gpui--read-data-file "JSON"))))
+
+;;;###autoload
+(defun gpui-cbor (&optional file)
+  "Inspect CBOR in FILE.  Use the file at point in Dired, otherwise prompt."
+  (interactive)
+  (gpui-open 'cbor :file (or file (gpui--read-data-file "CBOR"))))
 
 (provide 'emacs-gpui)
 ;;; emacs-gpui.el ends here

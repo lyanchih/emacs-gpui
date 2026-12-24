@@ -40,7 +40,7 @@ sha256sum -c SHA256SUMS &&
              gpui-markdown-preview-mode
              gpui-html-preview-mode
              gpui-preview-close
-             gpui-open gpui-git gpui-image gpui-json gpui-json-buffer gpui-jtop)
+             gpui-open gpui-git gpui-image gpui-json gpui-cbor gpui-json-buffer gpui-jtop)
   :bind (("C-c g p" . gpui-preview)
          ("C-c g q" . gpui-preview-close))
   :custom
@@ -69,11 +69,13 @@ v0.2.0 新增四個獨立工具。請搭配同版 Lisp 和執行檔。每個工�
 | `M-x gpui-jtop` | Linux CPU、記憶體、負載、網路、GPU、程序 | 在 SSH TRAMP buffer 中沿用主機，或用 `C-u M-x gpui-jtop` 輸入 SSH 別名。輸入空字串選本機 |
 | `M-x gpui-image` | GPUI 圖片檢視器 | 滾輪或 `+`、`-` 縮放，拖曳或方向鍵平移，`0` 恢復適應視窗 |
 | `M-x gpui-git` | 本機或 SSH TRAMP Git 倉庫，用 C-u 選其他目錄 | RET 查看提交，d 看工作目錄與暫存區，1–4 分層展開，RET 跳至程式碼 |
-| `M-x gpui-json` | 選取區域、目前 JSON buffer 或檔案，`C-u` 強制選檔 | `RET` 或 ← → 收合、展開物件與陣列，搜尋包含收合的節點。`c` 複製 JSON Pointer，`v` 複製純量內容。`gpui-json-buffer` 可在任何 major mode 讀取快照 |
+| `M-x gpui-json` | Dired 直接開啟游標所在檔案，其他模式從 `default-directory` 選檔 | `RET` 或 ← → 收合、展開物件與陣列，搜尋包含收合的節點。`c` 複製 JSON Pointer，`v` 複製純量內容。`gpui-json-buffer` 可在任何 major mode 讀取快照 |
+| `M-x gpui-cbor` | 選檔方式同 `gpui-json` | 以樹狀檢視 CBOR，操作同 JSON，位元組字串以十六進位顯示 |
 
+- `cargo build --locked` 會一併產生 `gpui-cbor`，它會呼叫同目錄的 `emacs-gpui --format=cbor`，沿用 Emacs 的視窗控制協定。
 - `q` 關閉並停止程序，`g` 重新讀取或重新連線。切換到其他 buffer 時工具暫時隱藏，監控仍持續。
-- Git 和 JSON 支援方向鍵、Page Up/Down、Home、End 與滾輪。`/` 搜尋已載入的資料，清空輸入可取消篩選。
-- 圖片和 JSON 檔案透過 TRAMP 複製至本機暫存目錄，關閉後清除。從編輯區開啟的 JSON 是當次快照，編輯後重新執行指令取得新版本。樹狀索引最多 500,000 個節點及 64 MiB 的路徑字串。
+- Git、JSON 和 CBOR 支援方向鍵、Page Up/Down、Home、End 與滾輪。`/` 搜尋已載入的資料，清空輸入可取消篩選。
+- 圖片、JSON 和 CBOR 檔案透過 TRAMP 複製至本機暫存目錄，關閉後清除。從編輯區開啟的 JSON 是當次快照，編輯後重新執行指令取得新版本。樹狀索引最多 500,000 個節點及 64 MiB 的路徑字串。
 - 監控由 Rust 直接啟動本機程序或持續的 OpenSSH 連線。系統監控使用 Linux `/proc`、`awk` 和 `ps`，Jetson 優先讀取 `tegrastats`（搭配 `timeout`），其他 NVIDIA 主機使用 `nvidia-smi`。GPU 資料取決於主機工具與權限。程序 CPU 欄為 `ps` 的生命週期平均用量。
 - 在 SSH TRAMP buffer 執行 `gpui-jtop` 會沿用目前主機。遠端監控及 Git 使用 SSH BatchMode，需事先設定主機金鑰、SSH agent 或金鑰驗證。自訂連接埠與跳板請使用 `~/.ssh/config` 中的別名。
 

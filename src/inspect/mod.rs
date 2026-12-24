@@ -14,6 +14,7 @@ use gpui::*;
 enum Kind {
     Git,
     Json,
+    Cbor,
 }
 
 #[derive(Clone)]
@@ -28,6 +29,7 @@ impl Options {
         let kind = match name {
             "git" => Kind::Git,
             "json" => Kind::Json,
+            "cbor" => Kind::Cbor,
             _ => return None,
         };
         let arg = |prefix: &str| {
@@ -200,7 +202,7 @@ impl Inspector {
                     (_, "value") if !entry.branch => {
                         Event::send("copy", entry.cells.last().unwrap())
                     }
-                    (Kind::Json, "open" | "left" | "right") if entry.branch => {
+                    (Kind::Json | Kind::Cbor, "open" | "left" | "right") if entry.branch => {
                         entry.collapsed = match key {
                             "left" => true,
                             "right" => false,
@@ -321,7 +323,7 @@ impl Inspector {
                     };
                     let label = format!("{}{icon}{}", "  ".repeat(entry.depth.min(2)), value);
                     line = line.child(column(&label, *w, color));
-                } else if j == 0 && self.options.kind == Kind::Json {
+                } else if j == 0 && self.options.kind != Kind::Git {
                     let marker = if !entry.branch {
                         "·"
                     } else if entry.collapsed {
@@ -349,7 +351,7 @@ impl Inspector {
                     .next_back()
                     .map(|(_, file)| file.path.clone())
                     .unwrap_or_default()
-            } else if self.options.kind == Kind::Json && entry.value.is_empty() {
+            } else if self.options.kind != Kind::Git && entry.value.is_empty() {
                 "(root)".into()
             } else {
                 let last = entry.cells.last().unwrap();
