@@ -1510,6 +1510,7 @@ dependencies = [
  "gdkx11",
  "gpui-kit",
  "gtk",
+ "javascriptcore-rs",
  "mime_guess",
  "raw-window-handle",
  "reqwest",

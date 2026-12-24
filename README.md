@@ -10,6 +10,36 @@
 
 需要 Linux、圖形版 X11 Emacs 29.1 以上、Rust 2024 工具鏈及可用的 GPUI 圖形環境。預設從 crates.io 下載 Rust 依賴。若要改用本機 gpui-kit，請在 Cargo.toml 切換 gpui-kit 的註解並執行 cargo build 更新鎖檔。無需修改 Emacs、GPUI 或 gpui-kit。
 
+## Google 搜尋 AI 模式
+
+執行 `make demo-google`，或載入更新後的 `emacs-gpui.el`，將 `gpui-program` 指向新編譯的執行檔，再執行 `M-x gpui-google`。每個分頁各自保留草稿、閱讀位置及背景 WebKit 網頁。
+
+預設 **Chat** 模式由 GPUI 顯示對話、輸入框和游標。按 `i` 或點輸入框後，使用 Emacs 的文字編輯和輸入法，`C-j` 換行，`RET` 或 **Send** 才將整段問題填入 [Google AI Mode](https://www.google.com/ai) 並點擊送出。找不到輸入框或按鈕時會保留草稿。網頁內容有變動時，GPUI 約每 350 毫秒同步一次純文字區塊。送出狀態代表已點擊網頁按鈕，若未見回答請先查看原頁再重試。
+
+按 `C-c v` 或點 **Browser** 可查看及操作原始網頁，點 **Chat** 返回。帳號登入分頁固定使用瀏覽器模式。
+
+![Browser 模式的早期畫面，顯示兩個分頁和 Google 原始輸入框](examples/google.png)
+
+| 模式 | 按鍵 | 操作 |
+| --- | --- | --- |
+| 閱讀 | `C-c t` / `C-c k` | 新增 / 關閉分頁。關閉最後一個分頁時開啟空白對話 |
+| 閱讀 | `TAB` / `Shift-TAB` | 下一個 / 上一個分頁 |
+| 閱讀 | `C-c b` / `M-1` 到 `M-9` | 展開可點選的分頁清單 / 指定分頁 |
+| 閱讀 | `i` 或 `RET` | 進入問答模式 |
+| 問答 | `Esc` 或 `C-g` | 回到閱讀模式 |
+| 問答 | `Ctrl-TAB` / `Ctrl-Shift-TAB` / `Alt-1` 到 `Alt-9` | 切換分頁並回到閱讀模式 |
+| 閱讀 | `n` / `p` | 下一題 / 上一題 |
+| 閱讀 | `j` / `k` 或上下鍵 | 下一個 / 上一個區塊 |
+| 閱讀 | `PageDown` / `PageUp` | 聊天模式跳六個區塊，瀏覽器模式捲動一頁 |
+| 閱讀 | `w` 或 `M-w` | 複製目前區塊，瀏覽器模式也可複製選取文字 |
+| 閱讀 | `M-←` / `M-→` / `g` | 上一頁 / 下一頁 / 重新載入 |
+| 閱讀 | `C-c l` | 在新分頁開啟 Google 帳號登入 |
+| 閱讀 | `q` | 關閉整個瀏覽器 |
+
+點選 **Sign in** 後，確認工具列顯示 `https://accounts.google.com` 再於網頁內登入。登入後切回對話並按 `g` 重新載入。所有分頁共用專用的 WebKit 網站資料與 cookies，預設位於 `~/.local/share/emacs-gpui/google/`，與 HTML 預覽及日常瀏覽器分開。關閉 buffer 會結束分頁，不會清除 Google 帳號的搜尋記錄。
+
+Google 可能限制內嵌瀏覽器登入或 AI 模式的可用性。送出、問答辨識和同步依賴網頁結構。若內容不完整或需查看引用連結、圖表及原始排版，可切換到 Browser。
+
 ## HTML 與共用入口
 
 執行 `make demo-html` 開啟 [HTML 範例](examples/demo.html)。在自己的 Emacs 中使用 `M-x gpui-preview`，根據 HTML major mode 或 .html、.htm、.xhtml 副檔名選擇 HTML，其餘預設 Markdown。再次執行即可關閉。也可用 `M-x gpui-html-preview-mode` 強制選用 HTML。不同來源 buffer 可同時開啟，各自更新及關閉。
@@ -40,7 +70,7 @@ sha256sum -c SHA256SUMS &&
              gpui-markdown-preview-mode
              gpui-html-preview-mode
              gpui-preview-close
-             gpui-open gpui-git gpui-image gpui-json gpui-cbor gpui-json-buffer gpui-jtop)
+             gpui-google gpui-open gpui-git gpui-image gpui-json gpui-cbor gpui-json-buffer gpui-jtop)
   :bind (("C-c g p" . gpui-preview)
          ("C-c g q" . gpui-preview-close))
   :custom

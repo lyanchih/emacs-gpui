@@ -2,6 +2,7 @@ extern crate gpui_kit as gpui;
 
 use anyhow::{Result, bail};
 mod apps;
+mod google;
 mod images;
 mod inspect;
 mod preview;
@@ -46,13 +47,15 @@ struct Embed {
 }
 
 impl Embed {
-    fn new(window: &Window) -> Result<Self> {
-        let xid = match HasWindowHandle::window_handle(window)?.as_raw() {
+    fn xid(window: &Window) -> Result<u32> {
+        Ok(match HasWindowHandle::window_handle(window)?.as_raw() {
             RawWindowHandle::Xcb(h) => h.window.get(),
             RawWindowHandle::Xlib(h) => h.window.try_into()?,
             _ => bail!("GPUI must use X11"),
-        };
-        Self::from_xid(xid)
+        })
+    }
+    fn new(window: &Window) -> Result<Self> {
+        Self::from_xid(Self::xid(window)?)
     }
     fn from_xid(xid: u32) -> Result<Self> {
         let (conn, _) = x11rb::connect(None)?;
@@ -179,13 +182,18 @@ fn main() -> Result<()> {
     let name = std::env::args()
         .find_map(|arg| arg.strip_prefix("--format=").map(str::to_owned))
         .unwrap_or_else(|| "markdown".into());
+    if name == "google-web" {
+        return google::browser::run();
+    }
+    let google = name == "google";
     let isolated = name.starts_with("tramp-");
     if isolated {
         base = Url::parse("gpui-cache://document/")?;
     }
     let tool = apps::Options::parse(&name)?;
     let inspector = inspect::Options::parse(&name);
-    if inspector.is_none()
+    if !google
+        && inspector.is_none()
         && tool.is_none()
         && matches!(
             Format::parse(name.strip_prefix("tramp-").unwrap_or(&name))?,
@@ -203,7 +211,9 @@ fn main() -> Result<()> {
                 cx.set_http_client(Arc::new(images::Client::new()));
             }
             cx.spawn(async move |cx| {
-                let result = if let Some(options) = inspector {
+                let result = if google {
+                    serve(cx, google::Google::new, google::Google::command).await
+                } else if let Some(options) = inspector {
                     serve(
                         cx,
                         move |cx| inspect::Inspector::new(options, cx),

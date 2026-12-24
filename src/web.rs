@@ -14,8 +14,14 @@ fn scroll(view: &WebView, ratio: f32) {
     view.evaluate_javascript(&script, None, None, None::<&gtk::gio::Cancellable>, |_| {});
 }
 
+pub(crate) fn init_x11() -> Result<()> {
+    // Both embedded WebKit views need an XID for reparenting into Emacs.
+    gtk::gdk::set_allowed_backends("x11");
+    gtk::init().context("Cannot connect to the Emacs X11 display")
+}
+
 pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
-    gtk::init()?;
+    init_x11()?;
     let host = gtk::Window::new(gtk::WindowType::Popup);
     host.set_accept_focus(false);
     let context = WebContext::new_ephemeral();
@@ -41,17 +47,7 @@ pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
     let web = WebView::with_context(&context);
     web.connect_web_process_terminated(|_, reason| eprintln!("terminated {reason:?}"));
     host.add(&web);
-    host.realize();
-    let native = host
-        .window()
-        .context("GTK window missing")?
-        .dynamic_cast::<gdkx11::X11Window>()
-        .ok()
-        .context("X11 required")?;
-    // Embedded windows receive no window-manager frame acknowledgements.
-    native.set_frame_sync_enabled(false);
-    host.display().sync();
-    let mut embed = Embed::from_xid(native.xid().try_into()?)?;
+    let mut embed = embed(&host)?;
     println!("ready {}", embed.xid);
     let ratio = Rc::new(Cell::new(0.));
     let pending = ratio.clone();
@@ -66,27 +62,7 @@ pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
             match cmd {
                 Command::Tool(_) => (),
                 Command::Host(HostCommand::Quit) => break,
-                Command::Host(HostCommand::Hide) => embed.hide()?,
-                Command::Host(HostCommand::Place {
-                    parent,
-                    x,
-                    y,
-                    width,
-                    height,
-                }) => {
-                    host.move_(x.into(), y.into());
-                    host.resize(width.into(), height.into());
-                    if embed.parent != Some(parent) {
-                        embed
-                            .conn
-                            .reparent_window(embed.xid, parent, x, y)?
-                            .check()?;
-                        embed.parent = Some(parent);
-                    }
-                    host.show_all();
-                    host.display().sync();
-                    embed.place(parent, x, y, width, height)?;
-                }
+                Command::Host(cmd) => place(&host, &mut embed, cmd)?,
                 Command::Content(Action::Document { text }) => {
                     web.load_html(&text, Some(base.as_str()))
                 }
@@ -99,4 +75,42 @@ pub fn run(base: Url, cache: Option<std::path::PathBuf>) -> Result<()> {
         }
         Ok(())
     })
+}
+
+pub(crate) fn embed(host: &gtk::Window) -> Result<Embed> {
+    host.realize();
+    let native = host
+        .window()
+        .context("GTK window missing")?
+        .dynamic_cast::<gdkx11::X11Window>()
+        .ok()
+        .context("X11 required")?;
+    // Embedded windows receive no window-manager frame acknowledgements.
+    native.set_frame_sync_enabled(false);
+    host.display().sync();
+    Embed::from_xid(native.xid().try_into()?)
+}
+pub(crate) fn place(host: &gtk::Window, embed: &mut Embed, command: HostCommand) -> Result<()> {
+    let HostCommand::Place {
+        parent,
+        x,
+        y,
+        width,
+        height,
+    } = command
+    else {
+        return embed.hide();
+    };
+    host.move_(x.into(), y.into());
+    host.resize(width.into(), height.into());
+    if embed.parent != Some(parent) {
+        embed
+            .conn
+            .reparent_window(embed.xid, parent, x, y)?
+            .check()?;
+        embed.parent = Some(parent);
+    }
+    host.show_all();
+    host.display().sync();
+    embed.place(parent, x, y, width, height)
 }

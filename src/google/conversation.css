@@ -1,0 +1,37 @@
+/* Only collapse Search chrome when the AI conversation panel is present.
+   The input and its ancestors stay mounted so WebKit retains composition. */
+#cnt:has(.I6JwNc[role="main"]) > :has([role="navigation"]):not(:has([role="main"])),
+#cnt:has(.I6JwNc[role="main"]) > .DZ13He,
+body:has(#cnt .I6JwNc[role="main"]) header.RHL8Vb,
+#cnt:has(.I6JwNc[role="main"]) .qEn1od {
+  display: none !important;
+}
+
+#cnt .I6JwNc[role="main"] {
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Use WebKit's real caret. Google's animated replica and filtered gradient
+   border otherwise repaint a surface several times wider than the editor. */
+#cnt .I6JwNc .CEpIFc,
+#cnt .I6JwNc .wYOqBc:has(.UEnp2c) {
+  display: none !important;
+}
+
+#cnt .I6JwNc textarea {
+  caret-color: currentColor !important;
+}
+
+#cnt .I6JwNc :is(.AgWCw, .esoFne, .Txyg0d, textarea) {
+  transition: none !important;
+}
+
+#cnt .I6JwNc :is(.wp3sz, .VdsLEf, .ZYDlu) {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}

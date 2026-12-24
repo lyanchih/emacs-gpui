@@ -38,8 +38,17 @@ impl Options {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Control {
-    Navigate { key: String },
-    Filter { text: String },
+    Navigate {
+        key: String,
+    },
+    Edit {
+        tab: usize,
+        action: String,
+        text: String,
+    },
+    Filter {
+        text: String,
+    },
 }
 pub(crate) enum Update {
     Status(String),

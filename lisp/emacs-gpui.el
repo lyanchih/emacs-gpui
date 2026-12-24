@@ -293,6 +293,65 @@
       (forward-line (1- line))
       (recenter))))
 
+(defvar gpui--google-map)
+(defvar gpui--google-input-map)
+(defvar-local gpui--google-input-tab nil)
+
+(defvar-local gpui--compose-tab nil)
+(defvar-local gpui--compose-state nil)
+
+(defun gpui--compose-update ()
+  "Mirror the Emacs draft in GPUI. WebKit receives only submissions."
+  (when gpui--compose-tab
+    (let ((state (cons (buffer-chars-modified-tick) (point))))
+      (unless (equal state gpui--compose-state)
+        (set-buffer-modified-p nil)
+        (setq gpui--compose-state state)
+        (gpui--send :op "edit" :tab gpui--compose-tab
+                    :action (format "draft:%d" (1- (point)))
+                    :text (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(defvar gpui--compose-map
+  (let ((map (make-sparse-keymap)))
+    (keymap-set map "RET"
+                (lambda () (interactive)
+                  (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+                    (unless (string-blank-p text)
+                      (gpui--send :op "edit" :tab gpui--compose-tab :action "send" :text text)
+                      (gpui--compose "")))))
+    (keymap-set map "C-j" #'newline)
+    (keymap-set map "C-v" #'yank)
+    (dolist (pair '(("C-g" . "read") ("<escape>" . "read")
+                    ("C-<tab>" . "next-tab") ("C-S-<tab>" . "prev-tab")
+                    ("C-c v" . "browser")))
+      (let ((key (cdr pair)))
+        (keymap-set map (car pair)
+                    (lambda () (interactive)
+                      (gpui--compose-update)
+                      (gpui--compose "")
+                      (gpui--send :op "navigate" :key key)))))
+    (dotimes (i 9)
+      (let ((key (concat "M-" (number-to-string (1+ i)))))
+        (keymap-set map key (lambda () (interactive) (gpui--send :op "navigate" :key (substring key 2))))))
+    map))
+
+(defun gpui--compose (value)
+  (let ((data (unless (string-empty-p value) (json-parse-string value :object-type 'plist)))
+        (inhibit-read-only t))
+    (remove-hook 'post-command-hook #'gpui--compose-update t)
+    (setq gpui--compose-tab (plist-get data :id)
+          gpui--compose-state nil
+          gpui--google-input-tab nil
+          buffer-read-only (null data))
+    (erase-buffer)
+    (when data
+      (insert (plist-get data :text))
+      (goto-char (1+ (plist-get data :cursor)))
+      (add-hook 'post-command-hook #'gpui--compose-update nil t))
+    (setq buffer-undo-list nil)
+    (set-buffer-modified-p nil)
+    (use-local-map (if data gpui--compose-map gpui--google-map))))
+
 (defun gpui--app-event (source proc action value)
   "Handle a renderer ACTION with VALUE only for the originating PROC and SOURCE."
   (when (buffer-live-p source)
@@ -301,6 +360,15 @@
         (let ((kind (car gpui--app-spec))
               (opts (cdr gpui--app-spec)))
           (cond
+           ((and (eq kind 'google) (equal action "google-compose"))
+            (gpui--compose value))
+           ((and (eq kind 'google) (equal action "google-input"))
+            (setq gpui--google-input-tab (unless (string-empty-p value) (string-to-number value)))
+            (use-local-map (if gpui--google-input-tab gpui--google-input-map gpui--google-map)))
+           ((and (eq kind 'google) (equal action "shortcut")
+                 (eq source (window-buffer (selected-window))))
+            (let ((command (keymap-lookup gpui--google-map value)))
+              (when (commandp command) (call-interactively command))))
            ((equal action "copy")
             (kill-new value)
             (message "GPUI copied %d characters" (length value)))
@@ -339,6 +407,8 @@
         (program (let ((default-directory gpui--root)) (gpui--executable)))
         (process-environment (copy-sequence process-environment)))
     (setenv "WAYLAND_DISPLAY" nil)
+    ;; GTK can discover the default Wayland socket even without WAYLAND_DISPLAY.
+    (setenv "GDK_BACKEND" "x11")
     (when (getenv "SNAP") (setenv "GIO_MODULE_DIR" nil) (setenv "GIO_EXTRA_MODULES" nil) (setenv "GTK_PATH" nil))
     (setenv "DISPLAY" (or (frame-parameter nil 'display) (getenv "DISPLAY")))
     (setq gpui--host (selected-frame))
@@ -464,6 +534,51 @@
 (keymap-set gpui--git-map "f"
             (lambda () (interactive) (gpui--send :op "navigate" :key "forward")))
 
+(defvar gpui--google-map
+  (let ((map (make-sparse-keymap)))
+    (keymap-set map "q" #'kill-current-buffer)
+    (dolist (binding '(("TAB" . "next-tab") ("<backtab>" . "prev-tab")
+                       ("C-c t" . "new") ("C-c k" . "close") ("C-c b" . "list")
+                       ("C-c v" . "browser") ("C-c l" . "login") ("i" . "ask") ("RET" . "ask")
+                       ("n" . "next-turn") ("p" . "prev-turn")
+                       ("j" . "down") ("k" . "up") ("<down>" . "down") ("<up>" . "up")
+                       ("<next>" . "next") ("<prior>" . "prev")
+                       ("<home>" . "home") ("<end>" . "end")
+                       ("w" . "copy") ("M-w" . "copy") ("g" . "reload")
+                       ("M-<left>" . "back") ("M-<right>" . "forward")))
+      (let ((key (cdr binding)))
+        (keymap-set map (car binding)
+                    (lambda () (interactive) (gpui--send :op "navigate" :key key)))))
+    (dotimes (i 9)
+      (let ((key (number-to-string (1+ i))))
+        (keymap-set map (concat "M-" key)
+                    (lambda () (interactive) (gpui--send :op "navigate" :key key)))))
+    map))
+
+(defun gpui--google-edit (action &optional text)
+  "Forward ACTION only when a Google conversation expects keyboard input."
+  (when gpui--google-input-tab
+    (gpui--send :op "edit" :tab gpui--google-input-tab :action action :text (or text ""))))
+
+(defun gpui--google-insert ()
+  (interactive)
+  (gpui--google-edit "insert" (char-to-string last-command-event)))
+
+(defvar gpui--google-input-map
+  (let ((map (make-sparse-keymap)))
+    (keymap-set map "<remap> <self-insert-command>" #'gpui--google-insert)
+    (dolist (binding '(("RET" . "submit") ("DEL" . "backspace") ("<delete>" . "delete")
+                       ("<left>" . "left") ("<right>" . "right") ("<home>" . "home")
+                       ("<end>" . "end") ("C-a" . "select")))
+      (let ((action (cdr binding)))
+        (keymap-set map (car binding) (lambda () (interactive) (gpui--google-edit action)))))
+    (dolist (key '("C-g" "<escape>"))
+      (keymap-set map key (lambda () (interactive) (gpui--send :op "navigate" :key "read"))))
+    (dolist (key '("C-y" "C-v"))
+      (keymap-set map key (lambda () (interactive) (gpui--google-edit "insert" (current-kill 0)))))
+    (keymap-set map "C-j" (lambda () (interactive) (gpui--google-edit "insert" "\n")))
+    map))
+
 (defun gpui--ssh-host (path)
   "Translate a simple SSH TRAMP PATH to an OpenSSH destination."
   (when (file-remote-p path)
@@ -495,7 +610,7 @@
 (defun gpui-open (kind &rest options)
   "Open KIND in its own buffer with OPTIONS.
 Supported keywords are :file, :host and :text."
-  (unless (memq kind '(jtop image git json cbor))
+  (unless (memq kind '(jtop image git json cbor google))
     (user-error "Unknown GPUI app"))
   (let* ((file (plist-get options :file))
          (path (and file (expand-file-name file)))
@@ -503,7 +618,7 @@ Supported keywords are :file, :host and :text."
                  ('git (and path (gpui--ssh-host path)))
                  ('jtop (plist-get options :host))))
          (text (plist-get options :text)))
-    (unless (or (eq kind 'jtop) path (and (eq kind 'json) text))
+    (unless (or (memq kind '(jtop google)) path (and (eq kind 'json) text))
       (user-error "Missing file"))
     (when (and path
                (not (if (eq kind 'git) (file-directory-p path) (file-regular-p path))))
@@ -519,7 +634,9 @@ Supported keywords are :file, :host and :text."
                              (or host "local"))))))
       (switch-to-buffer buffer)
       (gpui-app-mode)
-      (when (eq kind 'git) (use-local-map gpui--git-map))
+      (pcase kind
+        ('git (use-local-map gpui--git-map))
+        ('google (use-local-map gpui--google-map)))
       (setq default-directory gpui--root
             gpui--active-mode 'gpui-app-mode
             gpui--app-spec (cons kind options))
@@ -583,6 +700,16 @@ With a prefix, choose a directory.  Use d for working tree changes."
   "Inspect CBOR in FILE.  Use the file at point in Dired, otherwise prompt."
   (interactive)
   (gpui-open 'cbor :file (or file (gpui--read-data-file "CBOR"))))
+
+(defvar gpui-google--buffer nil)
+
+;;;###autoload
+(defun gpui-google ()
+  "Open the embedded Google AI browser, reusing its conversation tabs."
+  (interactive)
+  (if (buffer-live-p gpui-google--buffer)
+      (switch-to-buffer gpui-google--buffer)
+    (setq gpui-google--buffer (gpui-open 'google))))
 
 (provide 'emacs-gpui)
 ;;; emacs-gpui.el ends here
