@@ -15,7 +15,8 @@ check:
 	cargo fmt --check
 	cargo clippy --locked --no-deps -- -D warnings
 	$(EMACS) -Q --batch -L lisp --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile lisp/emacs-gpui.el
-	$(EMACS) -Q --batch -L lisp -l tests/data-files.el -f ert-run-tests-batch-and-exit
+	$(EMACS) -Q --batch -L lisp -l tests/data-files.el -l tests/data-url.el -f ert-run-tests-batch-and-exit
+	python3 tests/remote.py
 
 test: build check
 	timeout 60 $(GUI) -geometry 112x34 --eval '(setq gpui-program (expand-file-name "target/debug/emacs-gpui"))' -l tests/x11.el

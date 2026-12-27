@@ -6,7 +6,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-pub struct Stream(Child);
+pub struct Stream(pub(crate) Child);
 impl Drop for Stream {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -98,6 +98,67 @@ pub fn metric(line: &str) -> Option<(&str, u32, &str)> {
         fields.next()?.parse().ok()?,
         fields.next().unwrap_or_default().trim(),
     ))
+}
+
+pub(super) fn remote(kind: &str, tx: Sender<Update>) -> Result<Stream> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Response {
+        Table(super::Table),
+        Catalog {
+            catalog: Vec<[String; 2]>,
+        },
+        Message {
+            stamp: String,
+            topic: String,
+            payload: String,
+        },
+        Status {
+            status: String,
+        },
+    }
+    let mut child = Command::new("python3")
+        .args(["-P", "-u", "-c", include_str!("remote.py"), kind])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        let mut received = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            received = true;
+            let update = match serde_json::from_str(&line) {
+                Ok(Response::Catalog { catalog }) => {
+                    super::send_catalog(&catalog);
+                    continue;
+                }
+                Ok(Response::Table(table)) => Update::Data(table),
+                Ok(Response::Message {
+                    stamp,
+                    topic,
+                    payload,
+                }) => {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD
+                        .decode(payload)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|data| super::tree::message(stamp, topic, &data))
+                        .map(Update::Nodes)
+                        .unwrap_or_else(|e| Update::Status(e.to_string()))
+                }
+                Ok(Response::Status { status }) => Update::Status(status),
+                Err(e) => Update::Status(e.to_string()),
+            };
+            if tx.send_blocking(update).is_err() {
+                return;
+            }
+        }
+        if !received {
+            let _ = tx.send_blocking(Update::Status("No response · check *GPUI log*".into()));
+        }
+        let _ = tx.send_blocking(Update::End);
+    });
+    Ok(Stream(child))
 }
 
 #[cfg(test)]

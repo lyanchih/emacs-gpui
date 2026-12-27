@@ -1,58 +1,109 @@
+mod data;
 pub(crate) mod stream;
+mod tree;
 
 use anyhow::{Result, ensure};
+use data::Table;
 use gpui::*;
 use serde::Deserialize;
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, path::Path, time::Duration};
 
 #[derive(PartialEq)]
 enum Kind {
     Jtop,
+    Tree,
+    Data,
     Image,
 }
 pub struct Options {
     kind: Kind,
+    remote: Option<String>,
     path: String,
     host: Option<String>,
+    table: Option<String>,
 }
 impl Options {
     pub fn parse(name: &str) -> Result<Option<Self>> {
-        let kind = match name {
+        let mut kind = match name {
             "jtop" => Kind::Jtop,
+            "mqtt" => Kind::Tree,
+            "data" | "postgres" | "mysql" => Kind::Data,
             "image" => Kind::Image,
             _ => return Ok(None),
         };
+        let remote = matches!(name, "postgres" | "mysql" | "mqtt").then(|| name.to_owned());
         let arg = |key: &str| std::env::args().find_map(|a| a.strip_prefix(key).map(str::to_owned));
         let path = arg("--path=").unwrap_or_default();
+        if name == "data"
+            && Path::new(&path).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("cbor")
+            })
+        {
+            kind = Kind::Tree;
+        }
         ensure!(
-            matches!(kind, Kind::Jtop) || !path.is_empty(),
+            matches!(kind, Kind::Jtop | Kind::Data) || remote.is_some() || !path.is_empty(),
             "Missing --path"
         );
         Ok(Some(Self {
             kind,
+            remote,
             path,
             host: arg("--host="),
+            table: arg("--table="),
         }))
     }
 }
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Control {
+    Connect { request: serde_json::Value },
     Navigate { key: String },
     Filter { text: String },
 }
 pub(crate) enum Update {
+    End,
     Status(String),
     Sample(Vec<String>),
+    Data(Table),
+    Nodes(Vec<tree::Node>),
+}
+
+fn send_catalog(catalog: &[[String; 2]]) {
+    println!(
+        "event {}",
+        serde_json::json!({"action":"catalog","value":serde_json::to_string(catalog).unwrap()})
+    );
+}
+
+const CAP: usize = 50_000;
+struct SavedGrid {
+    table: Table,
+    visible: VecDeque<usize>,
+    filter: String,
+    top: usize,
+    column: usize,
+    ascending: bool,
 }
 
 pub struct Tool {
     options: Options,
-    _stream: Option<stream::Stream>,
+    stream: Option<stream::Stream>,
     status: String,
+    ended: bool,
     sample: Vec<String>,
     history: VecDeque<u32>,
     gpu_history: VecDeque<u32>,
+    table: Table,
+    tree: tree::Tree,
+    saved: Option<SavedGrid>,
+    visible: VecDeque<usize>,
+    filter: String,
+    top: usize,
+    column: usize,
+    page: usize,
+    follow: bool,
+    ascending: bool,
     zoom: f32,
     pan: Point<Pixels>,
     drag: Option<Point<Pixels>>,
@@ -61,17 +112,41 @@ pub struct Tool {
 impl Tool {
     pub fn new(options: Options, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::bounded(4096);
-        let status;
+        let mut status = "Loading…".to_owned();
         let mut source = None;
-        match options.kind {
-            Kind::Image => status = String::new(),
-            Kind::Jtop => match stream::open(&options, tx) {
-                Ok(child) => {
-                    source = Some(child);
-                    status = "Waiting for samples…".into();
-                }
+        let follow = options.remote.as_deref() == Some("mqtt");
+        if let Some(kind) = &options.remote {
+            match stream::remote(kind, tx) {
+                Ok(child) => source = Some(child),
                 Err(e) => status = e.to_string(),
-            },
+            }
+        } else {
+            match options.kind {
+                Kind::Image => status.clear(),
+                Kind::Data if options.path.is_empty() => status = "Press + to add a source".into(),
+                Kind::Data | Kind::Tree => {
+                    let structured = options.kind == Kind::Tree;
+                    let file = options.path.clone();
+                    let table = options.table.clone();
+                    std::thread::spawn(move || {
+                        let update = if structured {
+                            tree::read(Path::new(&file)).map(Update::Nodes)
+                        } else {
+                            Table::read(Path::new(&file), table.as_deref()).map(Update::Data)
+                        };
+                        let _ = tx.send_blocking(
+                            update.unwrap_or_else(|e| Update::Status(e.to_string())),
+                        );
+                    });
+                }
+                Kind::Jtop => match stream::open(&options, tx) {
+                    Ok(child) => {
+                        source = Some(child);
+                        status = "Waiting for samples…".into();
+                    }
+                    Err(e) => status = e.to_string(),
+                },
+            }
         }
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
@@ -96,11 +171,22 @@ impl Tool {
         .detach();
         Self {
             options,
-            _stream: source,
+            stream: source,
             status,
+            ended: false,
             sample: vec![],
             history: VecDeque::new(),
             gpu_history: VecDeque::new(),
+            table: Table::default(),
+            tree: tree::Tree::default(),
+            saved: None,
+            visible: VecDeque::new(),
+            filter: String::new(),
+            top: 0,
+            column: 0,
+            page: 1,
+            follow,
+            ascending: true,
             zoom: 1.,
             pan: Point::default(),
             drag: None,
@@ -109,7 +195,18 @@ impl Tool {
 
     fn accept(&mut self, update: Update) {
         match update {
-            Update::Status(msg) => self.status = msg,
+            Update::End => {
+                if self.options.remote.is_some() {
+                    self.stream.take();
+                }
+                self.ended = true;
+                self.follow = false;
+            }
+            Update::Status(msg) => {
+                if !self.ended || self.options.remote.is_none() {
+                    self.status = msg;
+                }
+            }
             Update::Sample(lines) => {
                 self.status.clear();
                 for (name, history) in [("CPU", &mut self.history), ("GPU", &mut self.gpu_history)]
@@ -127,17 +224,66 @@ impl Tool {
                 }
                 self.sample = lines;
             }
+            Update::Nodes(nodes) => {
+                if self.options.remote.is_none() {
+                    self.status = format!("{} nodes", nodes.len());
+                }
+                self.append_tree(nodes);
+            }
+            Update::Data(table) => {
+                if !table.catalog.is_empty() {
+                    send_catalog(&table.catalog);
+                }
+                self.status = table.note.clone();
+                self.table = table;
+                self.search();
+            }
         }
     }
-    pub fn control(&mut self, cmd: Control, cx: &mut Context<Self>) {
-        if let Control::Navigate { key } = cmd {
-            self.navigate(&key);
+    fn search(&mut self) {
+        self.top = 0;
+        if self.options.kind == Kind::Tree {
+            self.tree_search();
+            return;
         }
-
+        self.visible = {
+            self.table
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    self.filter.is_empty()
+                        || r.iter().any(|s| s.to_lowercase().contains(&self.filter))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+    }
+    pub fn control(&mut self, cmd: Control, cx: &mut Context<Self>) {
+        match cmd {
+            Control::Connect { request } => {
+                if self.options.remote.is_some()
+                    && let Some(input) = self.stream.as_mut().and_then(|s| s.0.stdin.take())
+                {
+                    std::thread::spawn(move || {
+                        let _ = serde_json::to_writer(input, &request);
+                    });
+                }
+            }
+            Control::Filter { text } => {
+                self.filter = text.to_lowercase();
+                self.search();
+            }
+            Control::Navigate { key } => self.navigate(&key),
+        }
         cx.notify();
     }
 
     fn navigate(&mut self, key: &str) {
+        if self.options.kind == Kind::Tree && !matches!(key, "stop" | "follow") {
+            self.tree_key(key);
+            return;
+        }
         if self.options.kind == Kind::Image {
             match key {
                 "in" => self.zoom = (self.zoom * 1.25).min(32.),
@@ -152,9 +298,85 @@ impl Tool {
                 }
                 _ => (),
             }
+            return;
+        }
+        match key {
+            "stop" if self.options.remote.as_deref() == Some("mqtt") => {
+                self.stream.take();
+                self.status = "Stopped".into();
+                self.ended = true;
+                self.follow = false;
+            }
+            "columns" if self.options.kind == Kind::Data && !self.table.header.is_empty() => {
+                if let Some(data) = self.saved.take() {
+                    self.table = data.table;
+                    self.visible = data.visible;
+                    self.filter = data.filter;
+                    self.top = data.top;
+                    self.column = data.column;
+                    self.ascending = data.ascending;
+                } else {
+                    let columns = self.table.schema();
+                    self.saved = Some(SavedGrid {
+                        table: std::mem::replace(&mut self.table, columns),
+                        visible: std::mem::take(&mut self.visible),
+                        filter: std::mem::take(&mut self.filter),
+                        top: self.top,
+                        column: std::mem::take(&mut self.column),
+                        ascending: std::mem::replace(&mut self.ascending, true),
+                    });
+                    self.search();
+                }
+                self.status = self.table.note.clone();
+            }
+            "follow" if self.options.remote.as_deref() == Some("mqtt") => {
+                self.follow = !self.follow
+            }
+            "left" => self.column = self.column.saturating_sub(1),
+            "right" => {
+                self.column = (self.column + 1).min(if self.options.kind == Kind::Data {
+                    self.table.header.len().saturating_sub(1)
+                } else {
+                    1024
+                })
+            }
+            "sort" if self.options.kind == Kind::Data => {
+                let rows = &self.table.rows;
+                let column = self.column;
+                self.visible.make_contiguous().sort_by(|a, b| {
+                    let cell = |i: usize| rows[i].get(column).map(String::as_str).unwrap_or("");
+                    let (a, b) = (cell(*a), cell(*b));
+                    let order = match (a.parse::<f64>(), b.parse::<f64>()) {
+                        (Ok(x), Ok(y)) => x.total_cmp(&y),
+                        (Ok(_), _) => std::cmp::Ordering::Less,
+                        (_, Ok(_)) => std::cmp::Ordering::Greater,
+                        _ => a.cmp(b),
+                    };
+                    if self.ascending {
+                        order
+                    } else {
+                        order.reverse()
+                    }
+                });
+                self.top = 0;
+                self.ascending = !self.ascending;
+            }
+            "up" | "down" | "prev" | "next" | "home" | "end" => {
+                self.follow = false;
+                self.top = match key {
+                    "up" => self.top.saturating_sub(1),
+                    "down" => self.top + 1,
+                    "prev" => self.top.saturating_sub(self.page),
+                    "next" => self.top + self.page,
+                    "home" => 0,
+                    _ => self.visible.len(),
+                };
+            }
+            _ => (),
         }
     }
 }
+
 pub(crate) fn row() -> Div {
     div()
         .flex()
@@ -163,6 +385,14 @@ pub(crate) fn row() -> Div {
         .flex_none()
         .whitespace_nowrap()
         .overflow_hidden()
+}
+fn cell(value: &str) -> Div {
+    div()
+        .w(px(165.))
+        .flex_none()
+        .truncate()
+        .px_2()
+        .child(value.replace(['\n', '\r'], " "))
 }
 pub(crate) const ACCENT: u32 = 0x5eead4;
 pub(crate) const MUTED: u32 = 0x9faec6;
@@ -249,7 +479,73 @@ impl Tool {
         }
         body
     }
+
+    fn grid(&mut self, width: f32, height: f32) -> Div {
+        let data = self.options.kind == Kind::Data;
+        self.page = ((height / 26.) as usize)
+            .saturating_sub(usize::from(data) + usize::from(data && !self.table.types.is_empty()))
+            .max(1);
+        let end = self.visible.len().saturating_sub(self.page);
+        self.top = if self.follow { end } else { self.top.min(end) };
+        let columns = (width / 165.).ceil() as usize;
+        let mut body = div().flex().flex_col().overflow_hidden();
+        if data {
+            body = body.child(
+                row()
+                    .bg(rgb(0x263751))
+                    .text_color(rgb(ACCENT))
+                    .child(div().w(px(72.)).flex_none().child("  #"))
+                    .children(
+                        self.table
+                            .header
+                            .iter()
+                            .skip(self.column)
+                            .take(columns)
+                            .map(|s| cell(s)),
+                    ),
+            );
+            if !self.table.types.is_empty() {
+                body = body.child(
+                    row()
+                        .bg(rgb(0x192c43))
+                        .text_color(rgb(0xa5b4fc))
+                        .child(div().w(px(72.)).flex_none().child("  Type"))
+                        .children(
+                            self.table
+                                .types
+                                .iter()
+                                .skip(self.column)
+                                .take(columns)
+                                .map(|s| cell(s)),
+                        ),
+                );
+            }
+        }
+        for &i in self.visible.iter().skip(self.top).take(self.page) {
+            let mut r = row().child(
+                div()
+                    .px_2()
+                    .w(px(72.))
+                    .flex_none()
+                    .text_color(rgb(MUTED))
+                    .child((i + 1).to_string()),
+            );
+            if i % 2 == 0 {
+                r = r.bg(rgb(PANEL));
+            }
+            r = r.children(
+                self.table.rows[i]
+                    .iter()
+                    .skip(self.column)
+                    .take(columns)
+                    .map(|s| cell(s)),
+            );
+            body = body.child(r);
+        }
+        body
+    }
 }
+
 impl Render for Tool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
@@ -257,6 +553,37 @@ impl Render for Tool {
         let height = (f32::from(size.height) - 102.).max(1.);
         let (title, keys) = match self.options.kind {
             Kind::Image => ("IMAGE", "+ / −  zoom    0  fit    drag  pan"),
+            Kind::Tree if self.options.remote.is_some() => (
+                "MQTT",
+                "RET  fold   ← →   i  topic   /  filter   f  follow   p  stop",
+            ),
+            Kind::Tree => (
+                "TREE",
+                "↑ ↓  select    RET  toggle    ← →  fold / expand    /  filter",
+            ),
+            Kind::Data if self.options.remote.is_some() => (
+                "SQL",
+                "t  table    d  schema / data    i  SELECT    s  sort    /  filter",
+            ),
+            Kind::Data
+                if !self.table.catalog.is_empty()
+                    || self
+                        .saved
+                        .as_ref()
+                        .is_some_and(|grid| !grid.table.catalog.is_empty()) =>
+            {
+                (
+                    "SQLITE",
+                    "t  table    d  schema / data    s  sort    /  filter",
+                )
+            }
+            Kind::Data if self.options.path.is_empty() => {
+                ("DATA", "File   SQLite   PostgreSQL   MySQL   MQTT   URL")
+            }
+            Kind::Data => (
+                "DATA",
+                "d  schema / data    ← →  column    s  sort    /  filter",
+            ),
             Kind::Jtop => ("JTOP", "CPU / GPU · last 60 samples"),
         };
         let content = match self.options.kind {
@@ -307,6 +634,8 @@ impl Render for Tool {
                 .flex_1()
                 .child(self.dashboard())
                 .into_any_element(),
+            Kind::Tree => self.tree_view(width, height, cx).into_any_element(),
+            _ => self.grid(width, height).into_any_element(),
         };
         let detail = match self.options.kind {
             Kind::Image => format!("{:.0}% of fit", self.zoom * 100.),
@@ -315,6 +644,13 @@ impl Render for Tool {
                 .host
                 .clone()
                 .unwrap_or_else(|| "localhost".into()),
+            _ => format!(
+                "{} / {}   {}   {}",
+                (self.top + self.page).min(self.visible.len()),
+                self.visible.len(),
+                if self.follow { "FOLLOW" } else { "" },
+                self.filter
+            ),
         };
         div()
             .size_full()
@@ -345,7 +681,13 @@ impl Render for Tool {
                     return;
                 }
                 let up = e.delta.pixel_delta(px(24.)).y > px(0.);
-                this.navigate(if up { "in" } else { "out" });
+                let key = match (this.options.kind == Kind::Image, up) {
+                    (true, true) => "in",
+                    (true, false) => "out",
+                    (false, true) => "up",
+                    (false, false) => "down",
+                };
+                this.navigate(key);
                 cx.notify();
             }))
     }

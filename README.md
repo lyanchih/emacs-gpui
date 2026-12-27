@@ -40,7 +40,7 @@ sha256sum -c SHA256SUMS &&
              gpui-markdown-preview-mode
              gpui-html-preview-mode
              gpui-preview-close
-             gpui-open gpui-git gpui-image gpui-json gpui-cbor gpui-json-buffer gpui-jtop)
+             gpui-open gpui-data gpui-data-connect gpui-git gpui-image gpui-json gpui-cbor gpui-json-buffer gpui-jtop)
   :bind (("C-c g p" . gpui-preview)
          ("C-c g q" . gpui-preview-close))
   :custom
@@ -67,6 +67,7 @@ v0.2.0 新增四個獨立工具。請搭配同版 Lisp 和執行檔。每個工�
 | 指令 | 用途 | 操作 |
 | --- | --- | --- |
 | `M-x gpui-jtop` | Linux CPU、記憶體、負載、網路、GPU、程序 | 在 SSH TRAMP buffer 中沿用主機，或用 `C-u M-x gpui-jtop` 輸入 SSH 別名。輸入空字串選本機 |
+| `M-x gpui-data` | 按 `+` 選擇 File 或 URL，支援 JSON、CBOR、PostgreSQL、MySQL、MQTT 等來源 | 左右移動欄位，`s` 依最左可見欄升降冪排序。用 `C-u` 指定 SQLite 表名 |
 | `M-x gpui-image` | GPUI 圖片檢視器 | 滾輪或 `+`、`-` 縮放，拖曳或方向鍵平移，`0` 恢復適應視窗 |
 | `M-x gpui-git` | 本機或 SSH TRAMP Git 倉庫，用 C-u 選其他目錄 | RET 查看提交，d 看工作目錄與暫存區，1–4 分層展開，RET 跳至程式碼 |
 | `M-x gpui-json` | Dired 直接開啟游標所在檔案，其他模式從 `default-directory` 選檔 | `RET` 或 ← → 收合、展開物件與陣列，搜尋包含收合的節點。`c` 複製 JSON Pointer，`v` 複製純量內容。`gpui-json-buffer` 可在任何 major mode 讀取快照 |
@@ -78,6 +79,79 @@ v0.2.0 新增四個獨立工具。請搭配同版 Lisp 和執行檔。每個工�
 - 圖片、JSON 和 CBOR 檔案透過 TRAMP 複製至本機暫存目錄，關閉後清除。從編輯區開啟的 JSON 是當次快照，編輯後重新執行指令取得新版本。樹狀索引最多 500,000 個節點及 64 MiB 的路徑字串。
 - 監控由 Rust 直接啟動本機程序或持續的 OpenSSH 連線。系統監控使用 Linux `/proc`、`awk` 和 `ps`，Jetson 優先讀取 `tegrastats`（搭配 `timeout`），其他 NVIDIA 主機使用 `nvidia-smi`。GPU 資料取決於主機工具與權限。程序 CPU 欄為 `ps` 的生命週期平均用量。
 - 在 SSH TRAMP buffer 執行 `gpui-jtop` 會沿用目前主機。遠端監控及 Git 使用 SSH BatchMode，需事先設定主機金鑰、SSH agent 或金鑰驗證。自訂連接埠與跳板請使用 `~/.ssh/config` 中的別名。
+
+### 試用 gpui-data
+
+建置需要 SQLite 3 開發套件（Ubuntu 的 `libsqlite3-dev`）。在專案根目錄執行 `./script/make_dummy.sh`。腳本透過 Cargo 產生範例，Git 會忽略整個 `dummy/`。重跑只補缺少的檔案。若要重新產生某個檔案，先將原檔移到其他位置。
+
+執行 `M-x gpui-data`，按 `+` 選 File，開啟下列任一檔案。
+
+| 檔案 | 建議操作 |
+|---|---|
+| `dummy/devices.json`、`dummy/devices.cbor` | 展開 devices 和 history，對照兩種編碼的相同結構 |
+| `dummy/packet.cbor` | 查看二進位 samples 欄位 |
+| `dummy/readings.csv`、`.tsv`、`.jsonl`、`.parquet` | 比較 1,440 筆讀值，用 `s` 排序或 `/` 篩選 |
+| `dummy/sensors.sqlite` | 按 `t` 切換 alerts、devices、readings，按 `d` 看欄位 |
+
+若已安裝 Docker Compose 和下節的 Python 驅動程式，可用 `./script/make_dummy.sh --up` 啟動本機服務。第一次會下載容器映像。按 `+` 選 URL，再按 Paste URL，貼上 `dummy/connections.txt` 中的任一行。
+
+| 服務 | 本機連接埠 | 建議操作 |
+|---|---|---|
+| PostgreSQL | 15432 | 帳密皆為 `demo`，按 `i` 貼上 `dummy/queries.sql` 中的一條查詢 |
+| MySQL | 13306 | 同一組唯讀帳密與查詢，資料庫為 `sensors` |
+| MQTT | 11883 | 匿名訂閱 `lab/#`，查看每秒發布的 JSON、CBOR 封包與文字狀態 |
+
+服務只綁定 127.0.0.1。執行 `./script/make_dummy.sh --down` 停止並移除容器，資料庫會保留在 Docker 磁碟區。初始化 SQL 只在磁碟區為空時執行。
+
+### PostgreSQL、MySQL 和 MQTT
+
+使用 Python 3.11 以上版本，在專案根目錄安裝選用驅動程式。Lisp 會優先使用以下虛擬環境，找不到時使用 PATH 的 python3。只開本機檔案不需要這些套件。
+
+```sh
+python3 -m venv target/gpui-data
+target/gpui-data/bin/python3 -m pip install -r requirements-data.txt
+cargo build --locked
+```
+
+重新載入 Lisp，執行 `M-x gpui-data`。點分頁列的「＋」或按 `+`，在獨立的 GPUI 視窗選擇 File 或 URL。表單中按 `Tab` 或 `Shift-Tab` 切換欄位，`Enter` 送出，`Esc` 或 `C-g` 取消新增。`gpui-data-connect` 是同一指令的別名。
+
+每個來源各有一個分頁。按 `TAB` 切到下一頁，`Shift-TAB` 切到上一頁，也可直接點分頁。切換時保留查詢結果、篩選與捲動位置，MQTT 在背景持續接收。按 `q` 關閉目前分頁並停止該頁的程序。
+
+- **File** 輸入本機或 TRAMP 路徑，也可按 Browse 用 Emacs 選擇 CSV、JSON、CBOR、SQLite、TSV、JSONL 或 Parquet。SQLite 會自動開啟按名稱排序的第一張表，按 `t` 或 `RET` 切換資料表。JSON 和 CBOR 讀取單一完整文件並顯示樹狀結構。大型逐行資料建議使用 JSONL。
+- **URL** 選擇 Schema，確認下列欄位後按 Connect。按 Paste URL 從系統剪貼簿讀取完整網址並填入表單，密碼會遮蔽。貼上的 SQL 網址若未指定 sslmode，會預設勾選 TLS。帳密內的特殊字元請用百分比編碼，例如 `@` 寫成 `%40`。
+
+| 欄位 | 用法 |
+|---|---|
+| Schema | `mqtt`、`psql`（PostgreSQL）或 `mysql` |
+| URL | IP 或主機名稱，預設 `127.0.0.1` |
+| Port | MQTT 1883，MQTT 搭配 TLS 8883，PostgreSQL 5432，MySQL 3306。可手動修改 |
+| User / Password | 都可留空。密碼以星號遮蔽 |
+| Path | 預設 `/`。SQL 用 `/app` 指定資料庫，留在 `/` 時使用連線預設值。MQTT 用 `/sensors/#` 訂閱 `sensors/#`，用 `//sensors/#` 保留開頭斜線，單獨的 `/` 訂閱 `/` |
+
+```text
+postgresql://alice:p%40ss@db.example.org:5432/app?sslmode=verify-full
+mysql://alice:p%40ss@db.example.org:3306/app?sslmode=verify-full
+mqtts://alice:p%40ss@broker.example.org:8883/sensors/+/temperature
+mqtt://localhost:1883/sensors/#
+```
+
+TLS 會驗證伺服器憑證與主機名稱，停用時使用明文連線。密碼經標準輸入傳送，並保留在該 buffer 的連線設定中供重新連線使用。用 `q` 關閉。
+
+#### 自動選擇檢視方式
+
+| 資料來源 | 畫面與操作 |
+|---|---|
+| JSON、CBOR | 樹狀顯示鍵、型別與值，預設展開前兩層。按 ↑ ↓ 選擇節點，`RET` 或點擊切換展開，← 收合、→ 展開。`/` 搜尋鍵、型別或內容。CBOR 位元組串顯示十六進位。最多 500,000 個節點。 |
+| MQTT | 每則訊息是一棵樹，根節點顯示 topic 與接收時間。先嘗試解析 JSON，再辨識可讀 UTF-8 文字，其餘嘗試解析 CBOR，無法辨識時顯示位元組。 |
+| PostgreSQL、MySQL、SQLite | 預設顯示第一張表的資料。按 `t` 或 `RET` 從清單選擇資料表，遠端資料表預覽最多 1,000 列，SQLite 最多 100,000 列。 |
+| CSV、TSV、JSONL、Parquet | 每個檔案以單張表格呈現，欄位型別由已載入的值推斷，以 `~` 標示。 |
+
+表格上方固定顯示欄名與型別。按 `d` 切換到欄位清單，再按一次回到資料列，保留篩選、排序與捲動位置。PostgreSQL 和 MySQL 資料表的欄位清單也包含是否允許 NULL 與預設值。
+
+- 按 `i` 輸入單一 SELECT，例如 `SELECT id, name FROM users ORDER BY id LIMIT 20`。只接受開頭為 SELECT、內部沒有分號的查詢。每次操作會重新連線，使用唯讀交易，最多顯示 100,000 筆。請使用只授予查詢權限的帳號，避免執行不可信的 SQL。按 `g` 重跑，`/` 和 `s` 篩選及排序已載入的資料。
+- **MQTT** 可留空帳號匿名訂閱。輸入一個 topic 或含萬用字元的篩選式，例如 `factory/+/temperature` 或 `sensors/#`。保留最近 50,000 則訊息，總計最多 500,000 個節點。`f` 切換跟隨，`/` 篩選，`p` 停止訂閱並保留畫面，`i` 換 topic，`g` 重新連線。換 topic 或重新連線會清空舊訊息。
+
+執行 `python3 tests/remote.py` 可離線檢查 SQL 產生與輸入限制。
 
 ### Git 分層 diff
 

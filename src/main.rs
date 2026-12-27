@@ -5,6 +5,7 @@ mod apps;
 mod images;
 mod inspect;
 mod preview;
+mod source_dialog;
 mod web;
 use gpui::{
     App, AppContext, Bounds, Window, WindowBounds, WindowKind, WindowOptions, point, px, size,
@@ -179,6 +180,10 @@ fn main() -> Result<()> {
     let name = std::env::args()
         .find_map(|arg| arg.strip_prefix("--format=").map(str::to_owned))
         .unwrap_or_else(|| "markdown".into());
+    if name == "data-dialog" {
+        source_dialog::run();
+        return Ok(());
+    }
     let isolated = name.starts_with("tramp-");
     if isolated {
         base = Url::parse("gpui-cache://document/")?;

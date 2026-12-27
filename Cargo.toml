@@ -19,6 +19,11 @@ gdkx11 = "0.18"
 webkit2gtk = { version = "2", features = ["v2_40"] }
 url = "2"
 mime_guess = "2"
+csv = "1"
+ciborium = "0.2"
+base64 = "0.22"
+rusqlite = "0.40"
+parquet = { version = "57", default-features = false, features = ["snap","zstd","flate2-zlib-rs","lz4"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 blocking = "1"
 futures = "0.3"

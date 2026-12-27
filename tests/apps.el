@@ -30,6 +30,10 @@
                     (format "%s embedded" kind))
         (when (eq kind 'image)
           (apps-check (string-match-p (unibyte-string 56 37 21) before) "SVG visible"))
+        (when (eq kind 'data)
+          (call-interactively (lookup-key gpui-app-mode-map "s"))
+          (sit-for 0.4)
+          (apps-check (not (equal before (apps-pixels id))) "Sorted table"))
         (funcall action)
         (sit-for 1.8)
         (apps-check (not (equal before (apps-pixels id))) (format "%s live update" kind))))
@@ -67,6 +71,12 @@ exec sh -c \"exec $*\"
 
 (defun apps-run ()
   (let ((prefix (or (getenv "GPUI_TEST_PREFIX") "")))
+    (let ((csv (make-temp-file "apps-" nil ".csv")))
+      (unwind-protect
+          (progn
+            (write-region "name,score\nzoe,19\nbob,8\ncarol,23\n" nil csv nil 'silent)
+            (apps-test 'data (concat prefix csv) (lambda () (gpui-app-filter "bob"))))
+        (delete-file csv)))
     (apps-test 'image (concat prefix (expand-file-name "examples/orbit.svg" gpui--root))
                (lambda () (gpui--send :op "navigate" :key "out")))
     (apps-test 'jtop nil #'ignore)

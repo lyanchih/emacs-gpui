@@ -1,3 +1,4 @@
 /target/
 *.elc
 /.agent-shell/
+/dummy/
